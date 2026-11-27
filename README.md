@@ -312,6 +312,17 @@ Chaque vue propose un bouton « Create » (couleur de l'application) qui ouvre l
 formulaire de création dans une fenêtre modale, le parent étant pré-rempli selon
 le contexte (sélection dans la colonne précédente) ou choisi dans une liste.
 
+Dans une vue `list`, `columns` liste les champs affichés ; la colonne du
+libellé (`display`) et celle du parent viennent alors en tête. Pour les placer
+ou les masquer, nommez-les dans la liste avec les mots-clés `display` et
+`parent` : seules les colonnes listées s'affichent, dans l'ordre (un vrai
+champ nommé `display` ou `parent` l'emporte sur le mot-clé).
+
+```yaml
+columns: [display, status, parent, year]   # libellé, statut, parent, année
+columns: [title, status]                    # libellé et parent en tête, puis title, status
+```
+
 Les tables (vues `list`, pages `/t/<table>` et enfants d'une fiche) sont
 affichées dans des cartes : colonnes triables d'un clic sur l'en-tête, filtre,
 ligne entière cliquable vers la fiche, bouton « Create »

@@ -1213,6 +1213,48 @@ fn label_fields(t: &crate::config::Table) -> Vec<&str> {
     }
 }
 
+/// A column of a table card.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Col {
+    /// The row label (`display`), linking to the record.
+    Label,
+    /// The parent row.
+    Parent,
+    Field(usize),
+}
+
+/// Columns of a table card. `columns` lists fields; with the keyword
+/// `display` or `parent` in it, exactly the listed columns are shown, in that
+/// order; otherwise the label and the parent come first. `hide` is the link
+/// column pointing to the record a child table belongs to.
+fn table_columns(t: &crate::config::Table, columns: Option<&[String]>, hide: Option<&str>) -> Vec<Col> {
+    let keyword = |c: &str, k: &str| c == k && !t.fields.contains_key(k);
+    let explicit = columns.is_some_and(|cols| cols.iter().any(|c| keyword(c, "display") || keyword(c, "parent")));
+    let parent_ok = t.parent.is_some() && hide != Some("parent_id");
+    let field = |c: &str| t.fields.get_index_of(c).filter(|_| Some(c) != hide).map(Col::Field);
+    match columns {
+        Some(cols) if explicit => cols
+            .iter()
+            .filter_map(|c| match c.as_str() {
+                c if keyword(c, "display") => Some(Col::Label),
+                c if keyword(c, "parent") => parent_ok.then_some(Col::Parent),
+                c => field(c),
+            })
+            .collect(),
+        _ => {
+            let mut out = vec![Col::Label];
+            if parent_ok {
+                out.push(Col::Parent);
+            }
+            match columns {
+                Some(cols) => out.extend(cols.iter().filter_map(|c| field(c))),
+                None => out.extend(t.fields.keys().filter_map(|c| field(c))),
+            }
+            out
+        }
+    }
+}
+
 /// Rows of a table in a card: title, row count and filter in the header,
 /// sortable columns, clickable rows and the create form in the footer.
 /// `hide` is the link column not to show (the record the rows belong to).
@@ -1233,16 +1275,14 @@ fn table_card(
     let rels = db::relation_labels(conn, cfg, table)?;
     let skip = label_fields(t);
     let field_name = |i: usize| t.fields.get_index(i).unwrap().0.as_str();
-    let candidates: Vec<usize> = match columns {
-        Some(cols) => cols.iter().filter_map(|c| t.fields.get_index_of(c)).collect(),
-        None => (0..t.fields.len()).collect(),
-    };
-    // The label column already shows the label fields.
-    let shown: Vec<usize> = candidates
+    let cols = table_columns(t, columns, hide);
+    let has_label = cols.contains(&Col::Label);
+    // Next to the label column, the fields making up the label are redundant.
+    let cols: Vec<Col> = cols
         .into_iter()
-        .filter(|i| Some(field_name(*i)) != hide && !skip.contains(&field_name(*i)))
+        .filter(|c| !matches!(c, Col::Field(i) if has_label && skip.contains(&field_name(*i))))
         .collect();
-    let parent_col = t.parent.as_ref().filter(|_| hide != Some("parent_id"));
+    let parent_col = t.parent.as_ref().filter(|_| cols.contains(&Col::Parent));
     let parents: HashMap<i64, String> = match parent_col {
         Some(p) => db::fetch(conn, cfg, p, Filter::All, None)?
             .iter()
@@ -1277,12 +1317,16 @@ fn table_card(
                 div.tscroll {
                     table.grid {
                         thead { tr {
-                            th data-col aria-sort=[sorted(skip.first().copied().unwrap_or(""))] { (label_head) }
-                            @if parent_col.is_some() { th data-col { (cfg.parent_label(table)) } }
-                            @for i in &shown {
-                                @let (name, def) = t.fields.get_index(*i).unwrap();
-                                th.num[is_num(*i)] data-col aria-sort=[sorted(name)] {
-                                    (def.field().label.unwrap_or_else(|| name.clone()))
+                            @for c in &cols {
+                                @match c {
+                                    Col::Label => th data-col aria-sort=[sorted(skip.first().copied().unwrap_or(""))] { (label_head) },
+                                    Col::Parent => th data-col { (cfg.parent_label(table)) },
+                                    Col::Field(i) => {
+                                        @let (name, def) = t.fields.get_index(*i).unwrap();
+                                        th.num[is_num(*i)] data-col aria-sort=[sorted(name)] {
+                                            (def.field().label.unwrap_or_else(|| name.clone()))
+                                        }
+                                    }
                                 }
                             }
                             @if unlink.is_some() { th.act {} }
@@ -1291,13 +1335,17 @@ fn table_card(
                             @for r in rows {
                                 @let href = format!("{}/t/{table}/{}", cfg.base, r.id);
                                 tr data-href=(href) {
-                                    td.first { a href=(href) { (db::label(t, r)) } }
-                                    @if let Some(ptable) = parent_col {
-                                        td { @if let Some((pid, plabel)) = r.parent_id.and_then(|p| parents.get(&p).map(|l| (p, l))) {
-                                            a href={ (cfg.base) "/t/" (ptable) "/" (pid) } { (plabel) }
-                                        } }
+                                    @for c in &cols {
+                                        @match c {
+                                            Col::Label => td.first { a href=(href) { (db::label(t, r)) } },
+                                            Col::Parent => td {
+                                                @if let (Some(ptable), Some((pid, plabel))) = (parent_col, r.parent_id.and_then(|p| parents.get(&p).map(|l| (p, l)))) {
+                                                    a href={ (cfg.base) "/t/" (ptable) "/" (pid) } { (plabel) }
+                                                }
+                                            },
+                                            Col::Field(i) => td.num[is_num(*i)] { (cell(cfg, table, r, *i, &rels)) },
+                                        }
                                     }
-                                    @for i in &shown { td.num[is_num(*i)] { (cell(cfg, table, r, *i, &rels)) } }
                                     @if let Some((col, back)) = unlink {
                                         td.act {
                                             form.unlink method="post" action={ (cfg.base) "/unlink/" (table) "/" (r.id) } {
@@ -2029,4 +2077,31 @@ async fn record_page(
         return Ok(body.into_response());
     }
     Ok(layout(&st.cfg, &viewer, Some(cfg), None, &label, body))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Col, table_columns};
+
+    #[test]
+    fn list_columns() {
+        let mut t: crate::config::Table =
+            serde_yaml::from_str("fields: { title: string, status: string, display: string }").unwrap();
+        // `parent` is filled at load; emulate a table with a parent.
+        t.parent = Some("site".into());
+        let cols = |c: Option<&[&str]>, hide: Option<&str>| {
+            let owned: Option<Vec<String>> = c.map(|c| c.iter().map(|s| s.to_string()).collect());
+            table_columns(&t, owned.as_deref(), hide)
+        };
+        // Default: label, parent, fields.
+        assert_eq!(cols(None, None), [Col::Label, Col::Parent, Col::Field(0), Col::Field(1), Col::Field(2)]);
+        // Fields only: label and parent still first.
+        assert_eq!(cols(Some(&["status"]), None), [Col::Label, Col::Parent, Col::Field(1)]);
+        // With `parent`: exactly these columns, in order; no label.
+        assert_eq!(cols(Some(&["status", "parent", "title"]), None), [Col::Field(1), Col::Parent, Col::Field(0)]);
+        // A real field named `display` wins over the keyword.
+        assert_eq!(cols(Some(&["display", "parent"]), None), [Col::Field(2), Col::Parent]);
+        // In a child table, the parent column is hidden.
+        assert_eq!(cols(Some(&["parent", "title"]), Some("parent_id")), [Col::Field(0)]);
+    }
 }

@@ -971,8 +971,9 @@ impl App {
             if let ViewKind::List { table, columns, .. } = &view.kind {
                 let t = &self.tables[table];
                 for c in columns.iter().flatten() {
-                    if !t.fields.contains_key(c) && c != "id" {
-                        bail!("view '{vname}': unknown field '{c}' in table '{table}'");
+                    let keyword = c == "display" || (c == "parent" && t.parent.is_some());
+                    if !t.fields.contains_key(c) && c != "id" && !keyword {
+                        bail!("view '{vname}': unknown field '{c}' in table '{table}' (columns also take 'display' and 'parent')");
                     }
                 }
             }
