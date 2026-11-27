@@ -410,17 +410,17 @@ button.modal-close { background:none; border:0; color:var(--muted); font-size:1.
 button.modal-close:hover { background:var(--bg); color:var(--fg); }
 .modal-body { overflow:auto; padding:1.2rem 1.4rem .4rem; }
 .modal-body dl.record { margin-top:1rem; }
-/* details view */
-.details-view { display:grid; grid-template-columns:minmax(260px, 320px) 1fr; gap:1.6rem; align-items:start; }
-.details-list { position:sticky; top:1rem; }
-.details-list .col { display:flex; flex-direction:column; max-height:calc(100vh - 2rem); }
-.details-list ul.items { overflow-y:auto; flex:1; min-height:0; }
-.details-pane { min-width:0; }
-.details-pane > .crumbs { margin-top:.2rem; }
+/* split view */
+.split-view { display:grid; grid-template-columns:minmax(260px, 320px) 1fr; gap:1.6rem; align-items:start; }
+.split-list { position:sticky; top:1rem; }
+.split-list .col { display:flex; flex-direction:column; max-height:calc(100vh - 2rem); }
+.split-list ul.items { overflow-y:auto; flex:1; min-height:0; }
+.split-pane { min-width:0; }
+.split-pane > .crumbs { margin-top:.2rem; }
 @media (max-width: 760px) {
-  .details-view { grid-template-columns:1fr; }
-  .details-list { position:static; }
-  .details-list .col { max-height:50vh; }
+  .split-view { grid-template-columns:1fr; }
+  .split-list { position:static; }
+  .split-list .col { max-height:50vh; }
 }
 "#;
 
@@ -1063,7 +1063,7 @@ fn view_kind_name(k: &ViewKind) -> &'static str {
         ViewKind::List { .. } => "list",
         ViewKind::Columns { .. } => "columns",
         ViewKind::Tree { .. } => "tree",
-        ViewKind::Details { .. } => "details",
+        ViewKind::Split { .. } => "split",
     }
 }
 
@@ -1091,8 +1091,8 @@ async fn view_page(
             let steps = cfg.resolve_path(path)?;
             columns_view(cfg, &conn, &name, &steps, fields, q.sel.as_deref())?
         }
-        ViewKind::Details { table, fields } => {
-            details_view(cfg, &conn, &name, table, fields, q.sel.as_deref(), q.error.as_deref().filter(|_| q.open.is_none()))?
+        ViewKind::Split { table, fields } => {
+            split_view(cfg, &conn, &name, table, fields, q.sel.as_deref(), q.error.as_deref().filter(|_| q.open.is_none()))?
         }
         ViewKind::Tree { path, fields, max_depth } => {
             let steps = cfg.resolve_path(path)?;
@@ -1253,7 +1253,7 @@ fn columns_view(
     })
 }
 
-/// A column of items (columns and details views).
+/// A column of items (columns and split views).
 struct ItemColumn<'a> {
     /// Key under which the viewer's field choice is remembered.
     key: String,
@@ -1339,7 +1339,7 @@ fn item_column(cfg: &App, conn: &Connection, c: ItemColumn) -> Result<Markup, Ap
 }
 
 /// Master / detail: every row of a table on the left, the selected record on the right.
-fn details_view(
+fn split_view(
     cfg: &App,
     conn: &Connection,
     view: &str,
@@ -1377,9 +1377,9 @@ fn details_view(
         None => html! { div.empty { "Nothing selected." } },
     };
     Ok(html! {
-        div.details-view {
-            div.details-list { (list) }
-            section.details-pane { (detail) }
+        div.split-view {
+            div.split-list { (list) }
+            section.split-pane { (detail) }
         }
     })
 }
@@ -1447,7 +1447,7 @@ fn tree_level(
     Ok(html! { ul { @for i in items { (i) } } })
 }
 
-/// Content of a record (page, modal, details view): ancestors, fields and
+/// Content of a record (page, modal, split view): ancestors, fields and
 /// one table per link (children and rows pointing to it through a relation).
 fn record_body(
     cfg: &App,

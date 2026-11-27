@@ -270,7 +270,8 @@ pub enum ViewKind {
         fields: IndexMap<String, Vec<String>>,
     },
     /// Every row of a table in a list, the selected record next to it.
-    Details {
+    #[serde(alias = "details")]
+    Split {
         table: String,
         /// Fields shown under each row of the list (the viewer can change them).
         #[serde(default)]
@@ -294,7 +295,7 @@ fn default_depth() -> usize {
 impl ViewKind {
     pub fn tables(&self) -> Vec<&str> {
         match self {
-            ViewKind::List { table, .. } | ViewKind::Details { table, .. } => vec![table.as_str()],
+            ViewKind::List { table, .. } | ViewKind::Split { table, .. } => vec![table.as_str()],
             ViewKind::Columns { path, .. } | ViewKind::Tree { path, .. } => {
                 path.iter().map(String::as_str).collect()
             }
@@ -482,12 +483,12 @@ impl App {
                         }
                     }
                 }
-                ViewKind::List { table, .. } | ViewKind::Details { table, .. }
+                ViewKind::List { table, .. } | ViewKind::Split { table, .. }
                     if !self.tables.contains_key(table) =>
                 {
                     bail!("view '{vname}': unknown table '{table}'");
                 }
-                ViewKind::Details { table, fields } => {
+                ViewKind::Split { table, fields } => {
                     for f in fields {
                         if !self.tables[table].fields.contains_key(f) {
                             bail!("view '{vname}': unknown field '{f}' in table '{table}'");

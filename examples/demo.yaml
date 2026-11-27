@@ -111,7 +111,7 @@ apps:
 
       venues:
         title: Venues
-        type: details             # every row on the left, the selected record on the right
+        type: split             # every row on the left, the selected record on the right
         table: site
         fields: [city, website]
 
@@ -149,7 +149,7 @@ apps:
 
       people:
         title: People
-        type: details
+        type: split
         table: person
         fields: [birth]
 
