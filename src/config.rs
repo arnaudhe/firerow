@@ -150,6 +150,104 @@ pub struct Field {
     pub reverse: Option<String>,
     /// Allowed values of an `enum` field.
     pub values: Option<Vec<EnumValue>>,
+    /// Computed field: a format string (`string`, `url`: "{first} {last}")
+    /// or a formula (`number`: "price * quantity").
+    pub compute: Option<String>,
+    /// Decimals of a computed number.
+    pub decimals: Option<u32>,
+}
+
+/// A parsed `compute` expression.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Computed {
+    /// Literal text and `{field}` placeholders.
+    Format(Vec<Part>),
+    /// `a`, or `a op b` with op in + - * /.
+    Formula(Operand, Option<(char, Operand)>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Part {
+    Text(String),
+    Field(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Operand {
+    Field(String),
+    Number(String),
+}
+
+impl Computed {
+    pub fn parse(kind: FieldType, expr: &str) -> Result<Self> {
+        match kind {
+            FieldType::String | FieldType::Url => {
+                let mut parts = vec![];
+                let mut rest = expr;
+                while let Some(start) = rest.find('{') {
+                    if start > 0 {
+                        parts.push(Part::Text(rest[..start].to_string()));
+                    }
+                    let Some(end) = rest[start..].find('}') else { bail!("unclosed '{{' in \"{expr}\"") };
+                    parts.push(Part::Field(rest[start + 1..start + end].trim().to_string()));
+                    rest = &rest[start + end + 1..];
+                }
+                if !rest.is_empty() {
+                    parts.push(Part::Text(rest.to_string()));
+                }
+                if !parts.iter().any(|p| matches!(p, Part::Field(_))) {
+                    bail!("\"{expr}\" uses no field: write {{field}}");
+                }
+                Ok(Computed::Format(parts))
+            }
+            FieldType::Number => {
+                let operand = |s: &str| -> Result<Operand> {
+                    let s = s.trim();
+                    if s.parse::<f64>().is_ok() {
+                        Ok(Operand::Number(s.to_string()))
+                    } else if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                        Ok(Operand::Field(s.to_string()))
+                    } else {
+                        bail!("invalid operand '{s}' in \"{expr}\"")
+                    }
+                };
+                // The operator is the first + - * / after the first character
+                // (so that "-1 * x" keeps its sign).
+                match expr.trim().char_indices().skip(1).find(|(_, c)| "+-*/".contains(*c)) {
+                    None => Ok(Computed::Formula(operand(expr)?, None)),
+                    Some((i, op)) => {
+                        let e = expr.trim();
+                        Ok(Computed::Formula(operand(&e[..i])?, Some((op, operand(&e[i + 1..])?))))
+                    }
+                }
+            }
+            _ => bail!("only string, url and number fields can be computed"),
+        }
+    }
+
+    /// Fields the expression reads.
+    pub fn fields(&self) -> Vec<&str> {
+        match self {
+            Computed::Format(parts) => parts
+                .iter()
+                .filter_map(|p| match p { Part::Field(f) => Some(f.as_str()), _ => None })
+                .collect(),
+            Computed::Formula(a, b) => std::iter::once(a)
+                .chain(b.iter().map(|(_, o)| o))
+                .filter_map(|o| match o { Operand::Field(f) => Some(f.as_str()), _ => None })
+                .collect(),
+        }
+    }
+}
+
+impl Field {
+    pub fn computed(&self) -> Option<Computed> {
+        self.compute.as_deref().and_then(|c| Computed::parse(self.kind, c).ok())
+    }
+
+    pub fn is_computed(&self) -> bool {
+        self.compute.is_some()
+    }
 }
 
 /// An enum value: `draft` or `{ value: draft, label: Draft, color: gray }`.
@@ -210,7 +308,16 @@ impl FieldDef {
     pub fn field(&self) -> Field {
         match self {
             FieldDef::Short(kind) => {
-                Field { kind: *kind, label: None, required: false, table: None, reverse: None, values: None }
+                Field {
+                    kind: *kind,
+                    label: None,
+                    required: false,
+                    table: None,
+                    reverse: None,
+                    values: None,
+                    compute: None,
+                    decimals: None,
+                }
             }
             FieldDef::Full(f) => f.clone(),
         }
@@ -532,6 +639,27 @@ impl App {
                     bail!("table '{name}': field name '{field}' is reserved");
                 }
                 let f = def.field();
+                if let Some(expr) = &f.compute {
+                    let c = Computed::parse(f.kind, expr).with_context(|| format!("table '{name}': field '{field}'"))?;
+                    for used in c.fields() {
+                        let ok = match table.fields.get(used).map(FieldDef::field) {
+                            None => used == "id",
+                            Some(u) if u.is_computed() => false,
+                            Some(u) => !matches!(c, Computed::Formula(..)) || u.kind == FieldType::Number,
+                        };
+                        if !ok {
+                            bail!("table '{name}': field '{field}' cannot use '{used}' (unknown, computed, or not a number in a formula)");
+                        }
+                    }
+                    if f.kind == FieldType::Url && !matches!(c, Computed::Format(ref p) if matches!(p.first(), Some(Part::Text(t)) if t.starts_with("http://") || t.starts_with("https://"))) {
+                        bail!("table '{name}': computed url '{field}' must start with http:// or https://");
+                    }
+                    if f.required || f.table.is_some() || f.values.is_some() {
+                        bail!("table '{name}': computed field '{field}' cannot be required, a relation or an enum");
+                    }
+                } else if f.decimals.is_some() {
+                    bail!("table '{name}': field '{field}': 'decimals' is only for computed numbers");
+                }
                 match (f.kind, &f.table) {
                     (FieldType::Relation, None) => {
                         bail!("table '{name}': relation field '{field}' needs a 'table'")

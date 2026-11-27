@@ -820,6 +820,9 @@ fn record_form(
     let mut inputs = vec![];
     for (i, (name, def)) in t.fields.iter().enumerate() {
         let f = def.field();
+        if f.is_computed() {
+            continue;
+        }
         if let Some(v) = fixed_value(fixed, name) {
             inputs.push(html! { input type="hidden" name=(name) value=(hidden_value(v)); });
             continue;

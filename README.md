@@ -148,6 +148,29 @@ sans le `https://`, raccourci s'il est long). Seules les adresses `http` et
 `https` sont acceptées ; une adresse saisie sans schéma (`example.org/page`)
 reçoit `https://`.
 
+### Champs calculés (`compute`)
+
+Un champ `string`, `url` ou `number` peut être calculé au lieu d'être saisi :
+
+```yaml
+fields:
+  fullname: { type: string, compute: "{first_name} {last_name}" }
+  map:      { type: url,    compute: "https://www.openstreetmap.org/search?query={name} {city}" }
+  per_day:  { type: number, compute: "attendees / days", decimals: 0 }
+```
+
+- `string` / `url` : chaîne de format avec des `{champ}` (ou `{id}`). Pour une
+  `url`, le format doit commencer par `http(s)://` et les valeurs (et espaces)
+  sont encodées pour l'URL.
+- `number` : un champ ou nombre, ou deux reliés par un opérateur (`+ - * /`) ;
+  les champs utilisés doivent être des `number`. La division est décimale,
+  `decimals` arrondit le résultat.
+- Si une valeur utilisée est vide (ou division par zéro), le résultat est vide.
+- La valeur n'est pas stockée : elle est calculée dans la requête SQL, ce qui
+  permet de trier, filtrer et grouper dessus. Un champ calculé ne peut pas en
+  utiliser un autre, n'apparaît pas dans les formulaires et ne se remplit pas
+  dans le `seed`.
+
 ### Champs à valeurs (`enum`)
 
 Un champ `enum` prend une valeur parmi `values`. Chaque valeur s'écrit soit

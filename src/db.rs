@@ -37,9 +37,70 @@ fn column_def(cfg: &App, name: &str, f: &Field) -> String {
     }
 }
 
+/// SQL functions used by computed fields.
+pub fn register_functions(conn: &Connection) -> Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    use rusqlite::types::ValueRef;
+    conn.create_scalar_function(
+        "firerow_urlencode",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            let s = match ctx.get_raw(0) {
+                ValueRef::Null => return Ok(None),
+                ValueRef::Integer(i) => i.to_string(),
+                ValueRef::Real(f) => f.to_string(),
+                ValueRef::Text(t) | ValueRef::Blob(t) => String::from_utf8_lossy(t).into_owned(),
+            };
+            Ok(Some(urlencoding::encode(&s).into_owned()))
+        },
+    )?;
+    Ok(())
+}
+
+/// SQL expression of a computed field. Any empty input gives an empty result
+/// (`||` and arithmetic propagate NULL).
+fn computed_sql(f: &crate::config::Field) -> Option<String> {
+    use crate::config::{Computed, Operand, Part};
+    let quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
+    let col = |name: &str| format!("\"{name}\"");
+    Some(match f.computed()? {
+        Computed::Format(parts) => {
+            let items: Vec<String> = parts
+                .iter()
+                .map(|p| match p {
+                    // In a URL, literal spaces are encoded too (the rest is the author's URL).
+                    Part::Text(t) if f.kind == FieldType::Url => quote(&t.replace(' ', "%20")),
+                    Part::Text(t) => quote(t),
+                    Part::Field(name) if f.kind == FieldType::Url => format!("firerow_urlencode({})", col(name)),
+                    Part::Field(name) => format!("CAST({} AS TEXT)", col(name)),
+                })
+                .collect();
+            format!("({})", items.join(" || "))
+        }
+        Computed::Formula(a, rest) => {
+            let operand = |o: &Operand| match o {
+                Operand::Field(name) => col(name),
+                Operand::Number(n) => n.clone(),
+            };
+            let expr = match rest {
+                None => operand(&a),
+                // Division in floating point; x / 0 gives NULL in SQLite.
+                Some(('/', b)) => format!("(CAST({} AS REAL) / {})", operand(&a), operand(&b)),
+                Some((op, b)) => format!("({} {op} {})", operand(&a), operand(&b)),
+            };
+            match f.decimals {
+                Some(d) => format!("ROUND({expr}, {d})"),
+                None => expr,
+            }
+        }
+    })
+}
+
 /// Creates missing tables and columns of an app. Never drops anything.
 pub fn sync_schema(conn: &Connection, cfg: &App) -> Result<()> {
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    register_functions(conn)?;
     for (key, table) in &cfg.tables {
         let name = &cfg.sql(key);
         let mut cols = vec!["id INTEGER PRIMARY KEY AUTOINCREMENT".to_string()];
@@ -49,7 +110,7 @@ pub fn sync_schema(conn: &Connection, cfg: &App) -> Result<()> {
                 cfg.sql(parent)
             ));
         }
-        for (field, def) in &table.fields {
+        for (field, def) in table.fields.iter().filter(|(_, d)| !d.field().is_computed()) {
             cols.push(column_def(cfg, field, &def.field()));
         }
         conn.execute(&format!("CREATE TABLE IF NOT EXISTS \"{name}\" ({})", cols.join(", ")), [])
@@ -63,7 +124,7 @@ pub fn sync_schema(conn: &Connection, cfg: &App) -> Result<()> {
         if table.parent.is_some() && !existing.iter().any(|c| c == "parent_id") {
             conn.execute(&format!("ALTER TABLE \"{name}\" ADD COLUMN parent_id INTEGER"), [])?;
         }
-        for (field, def) in &table.fields {
+        for (field, def) in table.fields.iter().filter(|(_, d)| !d.field().is_computed()) {
             if !existing.contains(field) {
                 conn.execute(
                     &format!("ALTER TABLE \"{name}\" ADD COLUMN {}", column_def(cfg, field, &def.field())),
@@ -113,7 +174,10 @@ pub fn fetch_where(
     let has_parent = t.parent.is_some();
     let mut cols = vec!["id".to_string()];
     cols.push(if has_parent { "parent_id".into() } else { "NULL".into() });
-    cols.extend(t.fields.keys().map(|f| format!("\"{f}\"")));
+    cols.extend(t.fields.iter().map(|(name, def)| match computed_sql(&def.field()) {
+        Some(expr) => format!("{expr} AS \"{name}\""),
+        None => format!("\"{name}\""),
+    }));
 
     let mut sql = format!("SELECT {} FROM \"{}\"", cols.join(", "), cfg.sql(table));
     let mut args: Vec<Value> = vec![];
@@ -154,9 +218,12 @@ pub fn fetch_where(
         };
         sql.push_str(if sql.contains(" WHERE ") { " AND " } else { " WHERE " });
         sql.push_str(&cond);
-        // A count has no column affinity: compare it with integers.
-        args.extend(vals.into_iter().map(|v| match (&c.count, v.parse::<i64>()) {
-            (Some(_), Ok(n)) => Value::Integer(n),
+        // Counts and computed numbers have no column affinity: compare them with numbers.
+        let numeric = c.count.is_some()
+            || t.fields.get(&c.field).is_some_and(|d| d.field().is_computed() && d.field().kind == FieldType::Number);
+        args.extend(vals.into_iter().map(|v| match (numeric, v.parse::<i64>(), v.parse::<f64>()) {
+            (true, Ok(n), _) => Value::Integer(n),
+            (true, _, Ok(x)) => Value::Real(x),
             _ => Value::Text(v.clone()),
         }));
     }
@@ -210,7 +277,7 @@ fn form_values(
         cols.push("parent_id".to_string());
         args.push(parent_id.map_or(Value::Null, Value::Integer));
     }
-    for (name, def) in &t.fields {
+    for (name, def) in t.fields.iter().filter(|(_, d)| !d.field().is_computed()) {
         let f = def.field();
         let label = f.label.as_deref().unwrap_or(name);
         let raw = form.get(name).map(|s| s.trim()).unwrap_or("");
@@ -670,6 +737,62 @@ apps:
         assert_eq!(names("site", "filter: { count(event): 0 }"), ["Paris"]);
         let bad: crate::config::RowOptions = serde_yaml::from_str("filter: { count(year): 0 }").unwrap();
         assert!(bad.conditions(a, "site").is_err()); // year is not linked to site
+    }
+
+    #[test]
+    fn computed_fields() {
+        let yaml = r#"
+database: ":memory:"
+apps:
+  t:
+    tables:
+      site:
+        fields:
+          name: string
+          city: string
+          capacity: number
+          used: number
+          title: { type: string, compute: "{name} ({city})" }
+          maps: { type: url, compute: "https://maps.example/?q={name} {city}" }
+          ratio: { type: number, compute: "used / capacity", decimals: 2 }
+          double: { type: number, compute: "capacity * 2" }
+"#;
+        let mut cfg: crate::config::Config = serde_yaml::from_str(yaml).unwrap();
+        cfg.finish_load().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        let a = &cfg.apps["t"];
+        sync_schema(&conn, a).unwrap();
+        insert(&conn, a, "site", None, &form(&[("name", "Le Zénith"), ("city", "Nantes"), ("capacity", "3"), ("used", "1")])).unwrap();
+        insert(&conn, a, "site", None, &form(&[("name", "Hangar"), ("capacity", "0"), ("used", "5")])).unwrap();
+
+        let rows = fetch(&conn, a, "site", Filter::All, Some(("ratio", true))).unwrap();
+        let v = |r: &Row, i: usize| show(&r.values[i]);
+        // Sorted on a computed field (desc, NULL last in SQLite's DESC order).
+        assert_eq!(v(&rows[0], 4), "Le Zénith (Nantes)");
+        assert_eq!(v(&rows[0], 5), "https://maps.example/?q=Le%20Z%C3%A9nith%20Nantes");
+        assert_eq!(v(&rows[0], 6), "0.33");
+        assert_eq!(v(&rows[0], 7), "6");
+        // Missing input (no city) or division by zero: empty.
+        assert_eq!((v(&rows[1], 4), v(&rows[1], 5), v(&rows[1], 6)), (String::new(), String::new(), String::new()));
+        // Filter on a computed field.
+        let opts: crate::config::RowOptions = serde_yaml::from_str("filter: { double: 6 }").unwrap();
+        let rows = fetch_where(&conn, a, "site", Filter::All, &opts.conditions(a, "site").unwrap(), None).unwrap();
+        assert_eq!(rows.len(), 1);
+        // Computed columns are not stored.
+        let cols: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('t_site')", [], |r| r.get(0)).unwrap();
+        assert_eq!(cols, 5);
+    }
+
+    #[test]
+    fn computed_parse() {
+        use crate::config::{Computed, FieldType, Operand};
+        assert_eq!(
+            Computed::parse(FieldType::Number, "-1 * x").unwrap(),
+            Computed::Formula(Operand::Number("-1".into()), Some(('*', Operand::Field("x".into()))))
+        );
+        assert!(Computed::parse(FieldType::Number, "a + b + c").is_err());
+        assert!(Computed::parse(FieldType::String, "no field").is_err());
+        assert!(Computed::parse(FieldType::Date, "{x}").is_err());
     }
 
     #[test]

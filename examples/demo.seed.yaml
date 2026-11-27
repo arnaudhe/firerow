@@ -14,17 +14,17 @@ org:
     - { _id: y2027, year: 2027, budget: 260000 }
 
   event:
-    - { _parent: lyon,     year: y2025, title: Salon du vélo,         starts_at: 2025-03-14 09:00, attendees: 4200, status: confirmed, category: fair }
-    - { _parent: lyon,     year: y2025, title: Fête des lumières off, starts_at: 2025-12-06 18:30, attendees: 9800, status: confirmed, category: festival }
-    - { _parent: lyon,     year: y2026, title: Salon du vélo,         starts_at: 2026-03-13 09:00, attendees: 4650, status: confirmed, category: fair }
-    - { _parent: lyon,     year: y2026, title: Nuits sonores,         starts_at: 2026-05-20 20:00, attendees: 12000, status: planned, category: concert }
-    - { _parent: paris,    year: y2025, title: Foire de Paris,        starts_at: 2025-04-30 10:00, attendees: 480000, status: confirmed, category: fair }
-    - { _parent: paris,    year: y2026, title: Foire de Paris,        starts_at: 2026-04-29 10:00, attendees: 495000, status: confirmed, category: fair }
-    - { _parent: paris,    year: y2026, title: Salon de l'agriculture, starts_at: 2026-02-21 09:00, attendees: 610000, status: confirmed, category: fair }
-    - { _parent: paris,    year: y2027, title: Foire de Paris,        starts_at: 2027-04-28 10:00, status: planned, category: fair }
-    - { _parent: bordeaux, year: y2025, title: Fête du vin,           starts_at: 2025-06-19 11:00, attendees: 65000, status: confirmed, category: festival }
-    - { _parent: bordeaux, year: y2026, title: Fête du fleuve,        starts_at: 2026-05-28 14:00, attendees: 30000, status: cancelled, category: festival }
-    - { _parent: bordeaux, year: y2027, title: Fête du vin,           starts_at: 2027-06-17 11:00, status: planned, category: festival }
+    - { _parent: lyon,     year: y2025, title: Salon du vélo,         starts_at: 2025-03-14 09:00, attendees: 4200, status: confirmed, category: fair, days: 3 }
+    - { _parent: lyon,     year: y2025, title: Fête des lumières off, starts_at: 2025-12-06 18:30, attendees: 9800, status: confirmed, category: festival, days: 4 }
+    - { _parent: lyon,     year: y2026, title: Salon du vélo,         starts_at: 2026-03-13 09:00, attendees: 4650, status: confirmed, category: fair, days: 3 }
+    - { _parent: lyon,     year: y2026, title: Nuits sonores,         starts_at: 2026-05-20 20:00, attendees: 12000, status: planned, category: concert, days: 5 }
+    - { _parent: paris,    year: y2025, title: Foire de Paris,        starts_at: 2025-04-30 10:00, attendees: 480000, status: confirmed, category: fair, days: 12 }
+    - { _parent: paris,    year: y2026, title: Foire de Paris,        starts_at: 2026-04-29 10:00, attendees: 495000, status: confirmed, category: fair, days: 12 }
+    - { _parent: paris,    year: y2026, title: Salon de l'agriculture, starts_at: 2026-02-21 09:00, attendees: 610000, status: confirmed, category: fair, days: 9 }
+    - { _parent: paris,    year: y2027, title: Foire de Paris,        starts_at: 2027-04-28 10:00, status: planned, category: fair, days: 12 }
+    - { _parent: bordeaux, year: y2025, title: Fête du vin,           starts_at: 2025-06-19 11:00, attendees: 65000, status: confirmed, category: festival, days: 4 }
+    - { _parent: bordeaux, year: y2026, title: Fête du fleuve,        starts_at: 2026-05-28 14:00, attendees: 30000, status: cancelled, category: festival, days: 3 }
+    - { _parent: bordeaux, year: y2027, title: Fête du vin,           starts_at: 2027-06-17 11:00, status: planned, category: festival, days: 4 }
 
   role:
     - { _id: lyon_admin,  _parent: lyon,     name: Administrateur }

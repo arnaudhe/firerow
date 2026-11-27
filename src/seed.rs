@@ -86,6 +86,9 @@ fn load_app(conn: &Connection, app: &App, tables: &IndexMap<String, Rows>) -> Re
                     }
                     _ => {
                         let def = t.fields.get(name).ok_or_else(|| anyhow!("{}: unknown field '{name}'", ctx()))?;
+                        if def.field().is_computed() {
+                            bail!("{}: '{name}' is computed and cannot be set", ctx());
+                        }
                         let text = match def.field().table {
                             Some(target) => resolve(&keys, value, &target).with_context(ctx)?.to_string(),
                             None => scalar(value).with_context(ctx)?,

@@ -34,6 +34,10 @@ apps:
           name: { type: string, required: true }
           city: string
           website: url              # clickable link (http/https)
+          map:                      # computed: not stored, not in forms
+            type: url
+            label: Map
+            compute: "https://www.openstreetmap.org/search?query={name} {city}"
 
       year:                       # standalone table, linked from events
         label: Years
@@ -59,6 +63,8 @@ apps:
           category: { type: category, values: [fair, festival, concert, sport] }   # auto colors
           starts_at: { type: datetime, label: Starts at }
           attendees: number
+          days: number
+          per_day: { type: number, label: Per day, compute: "attendees / days", decimals: 0 }
 
       role:
         label: Roles
@@ -87,7 +93,7 @@ apps:
         path: [site, event]         # follows the parent link
         fields:                     # shown under each row by default (changeable in the UI)
           site: [city]
-          event: [status, category, starts_at]
+          event: [status, category, starts_at, per_day]
 
       years:
         title: Years › Events
@@ -128,7 +134,7 @@ apps:
         title: All events
         type: list
         table: event
-        columns: [title, status, category, year, starts_at, attendees]
+        columns: [title, status, category, year, starts_at, attendees, days, per_day]
         sort: starts_at
         desc: true
         group: status             # tabs (a drop-down beyond 7 values)
