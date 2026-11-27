@@ -1,0 +1,64 @@
+# Demo data, loaded at startup into every app whose tables are all empty.
+# `_id` names a row; `_parent` and relation fields refer to rows by name.
+# A name must be defined before it is used.
+
+org:
+  site:
+    - { _id: lyon,     name: Halle Tony Garnier, city: Lyon }
+    - { _id: paris,    name: Parc des Expositions, city: Paris }
+    - { _id: bordeaux, name: Hangar 14, city: Bordeaux }
+
+  year:
+    - { _id: y2025, year: 2025, budget: 180000 }
+    - { _id: y2026, year: 2026, budget: 245000 }
+    - { _id: y2027, year: 2027, budget: 260000 }
+
+  event:
+    - { _parent: lyon,     year: y2025, title: Salon du vélo,         starts_at: 2025-03-14 09:00, attendees: 4200 }
+    - { _parent: lyon,     year: y2025, title: Fête des lumières off, starts_at: 2025-12-06 18:30, attendees: 9800 }
+    - { _parent: lyon,     year: y2026, title: Salon du vélo,         starts_at: 2026-03-13 09:00, attendees: 4650 }
+    - { _parent: lyon,     year: y2026, title: Nuits sonores,         starts_at: 2026-05-20 20:00, attendees: 12000 }
+    - { _parent: paris,    year: y2025, title: Foire de Paris,        starts_at: 2025-04-30 10:00, attendees: 480000 }
+    - { _parent: paris,    year: y2026, title: Foire de Paris,        starts_at: 2026-04-29 10:00, attendees: 495000 }
+    - { _parent: paris,    year: y2026, title: Salon de l'agriculture, starts_at: 2026-02-21 09:00, attendees: 610000 }
+    - { _parent: paris,    year: y2027, title: Foire de Paris,        starts_at: 2027-04-28 10:00 }
+    - { _parent: bordeaux, year: y2025, title: Fête du vin,           starts_at: 2025-06-19 11:00, attendees: 65000 }
+    - { _parent: bordeaux, year: y2026, title: Fête du fleuve,        starts_at: 2026-05-28 14:00, attendees: 30000 }
+    - { _parent: bordeaux, year: y2027, title: Fête du vin,           starts_at: 2027-06-17 11:00 }
+
+  role:
+    - { _id: lyon_admin,  _parent: lyon,     name: Administrateur }
+    - { _id: lyon_vol,    _parent: lyon,     name: Bénévole }
+    - { _id: paris_admin, _parent: paris,    name: Administrateur }
+    - { _id: paris_sec,   _parent: paris,    name: Sécurité }
+    - { _id: bdx_admin,   _parent: bordeaux, name: Administrateur }
+
+  user:
+    - { _parent: lyon_admin,  first_name: Claire,  last_name: Martin,   email: claire.martin@example.org }
+    - { _parent: lyon_vol,    first_name: Hugo,    last_name: Bernard,  email: hugo.bernard@example.org }
+    - { _parent: lyon_vol,    first_name: Inès,    last_name: Petit,    email: ines.petit@example.org }
+    - { _parent: lyon_vol,    first_name: Lucas,   last_name: Robert }
+    - { _parent: paris_admin, first_name: Sophie,  last_name: Durand,   email: sophie.durand@example.org }
+    - { _parent: paris_sec,   first_name: Karim,   last_name: Moreau }
+    - { _parent: paris_sec,   first_name: Julie,   last_name: Laurent }
+    - { _parent: bdx_admin,   first_name: Thomas,  last_name: Lefèvre,  email: thomas.lefevre@example.org }
+
+family:
+  person:
+    # Generation 1
+    - { _id: jean,    name: Jean Dupont,     birth: 1932-04-11 }
+    - { _id: marthe,  name: Marthe Lambert,  birth: 1935-09-02 }
+    # Generation 2
+    - { _id: pierre,  _parent: jean,    name: Pierre Dupont,   birth: 1958-01-23 }
+    - { _id: anne,    _parent: jean,    name: Anne Dupont,     birth: 1961-07-30 }
+    - { _id: michel,  _parent: marthe,  name: Michel Lambert,  birth: 1960-03-15 }
+    # Generation 3
+    - { _id: julien,  _parent: pierre,  name: Julien Dupont,   birth: 1985-11-05 }
+    - { _id: camille, _parent: pierre,  name: Camille Dupont,  birth: 1988-02-19 }
+    - { _id: lea,     _parent: anne,    name: Léa Garnier,     birth: 1990-06-08 }
+    - { _id: nicolas, _parent: michel,  name: Nicolas Lambert, birth: 1987-10-12 }
+    # Generation 4
+    - { _parent: julien,  name: Emma Dupont,    birth: 2014-05-03 }
+    - { _parent: julien,  name: Louis Dupont,   birth: 2017-08-21 }
+    - { _parent: camille, name: Jade Roux,      birth: 2019-12-01 }
+    - { _parent: lea,     name: Gabriel Garnier, birth: 2021-03-27 }

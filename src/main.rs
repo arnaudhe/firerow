@@ -1,5 +1,6 @@
 mod config;
 mod db;
+mod seed;
 mod web;
 
 use std::path::PathBuf;
@@ -19,6 +20,9 @@ async fn main() -> Result<()> {
         .with_context(|| format!("cannot open database {}", cfg.database))?;
     for app in cfg.apps.values() {
         db::sync_schema(&conn, app).with_context(|| format!("app '{}'", app.name))?;
+    }
+    if let Some(seed) = &cfg.seed {
+        seed::load(&conn, &cfg, std::path::Path::new(seed))?;
     }
 
     let addr = format!("{}:{}", cfg.server.host, cfg.server.port);

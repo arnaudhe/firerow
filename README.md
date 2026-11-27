@@ -9,11 +9,15 @@ cargo run -- examples/demo.yaml
 # → http://127.0.0.1:8080
 ```
 
+La démo se remplit au premier lancement avec les données de
+`examples/demo.seed.yaml`. Pour repartir de zéro, supprimer `examples/demo.db`.
+
 ## Configuration
 
 ```yaml
 title: Demo
 database: demo.db        # relatif au fichier de config ; créé si absent
+seed: demo.seed.yaml     # optionnel : données initiales
 server: { host: 127.0.0.1, port: 8080 }
 
 apps:
@@ -47,6 +51,25 @@ apps:
     views:
       tree: { type: tree, path: [person], max_depth: 20 }
 ```
+
+### Données initiales (`seed`)
+
+Le fichier `seed` est chargé au démarrage dans chaque application dont toutes
+les tables sont vides (il n'est donc appliqué qu'une fois). Les lignes sont
+insérées dans l'ordre, avec la même validation que les formulaires :
+
+```yaml
+org:                                  # application
+  site:                               # table
+    - { _id: lyon, name: Lyon, city: Lyon }
+  year:
+    - { _id: y2026, year: 2026 }
+  event:
+    - { _parent: lyon, year: y2026, title: Kickoff, starts_at: 2026-03-01 09:30 }
+```
+
+`_id` donne un nom à une ligne (unique dans l'application) ; `_parent` et les
+champs `relation` désignent une ligne par ce nom, qui doit être défini avant.
 
 ### Applications
 

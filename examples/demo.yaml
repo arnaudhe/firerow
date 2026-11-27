@@ -1,6 +1,7 @@
 # Firerow demo configuration.
 title: Demo
 database: demo.db          # relative to this file
+seed: demo.seed.yaml       # initial data, loaded into apps whose tables are empty
 server:
   host: 127.0.0.1
   port: 8080

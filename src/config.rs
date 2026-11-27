@@ -13,6 +13,8 @@ pub struct Config {
     #[serde(default = "default_title")]
     pub title: String,
     pub database: String,
+    /// YAML file of initial data, loaded into the apps whose tables are empty.
+    pub seed: Option<String>,
     #[serde(default)]
     pub server: ServerConfig,
     pub apps: IndexMap<String, App>,
@@ -204,11 +206,11 @@ impl Config {
             .with_context(|| format!("cannot read config {}", path.display()))?;
         let mut cfg: Config = serde_yaml::from_str(&text)
             .with_context(|| format!("invalid config {}", path.display()))?;
-        // Relative database paths are relative to the config file.
-        let db = Path::new(&cfg.database);
-        if db.is_relative() {
-            if let Some(dir) = path.parent() {
-                cfg.database = dir.join(db).to_string_lossy().into_owned();
+        // Relative paths are relative to the config file.
+        let dir = path.parent().unwrap_or(Path::new(""));
+        for p in std::iter::once(&mut cfg.database).chain(cfg.seed.as_mut()) {
+            if Path::new(p.as_str()).is_relative() {
+                *p = dir.join(&*p).to_string_lossy().into_owned();
             }
         }
         if cfg.apps.is_empty() {
