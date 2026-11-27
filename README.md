@@ -161,6 +161,28 @@ sans le `https://`, raccourci s'il est long). Seules les adresses `http` et
 `https` sont acceptées ; une adresse saisie sans schéma (`example.org/page`)
 reçoit `https://`.
 
+### Libellés et formats : `{lien.champ}`
+
+Dans `display` et dans les formats `compute`, un `{...}` peut désigner un champ
+de la ligne (`{title}`, `{id}`) ou d'une ligne liée : `{lien.champ}`, où le
+lien est `parent`, le nom de la table parente ou un champ `relation`, et le
+champ peut être `display` (le libellé de la ligne liée) :
+
+```yaml
+event:
+  parent: site
+  display: "{title} | {parent.display} | {year.display}"   # « Salon | Halle (Lyon) | 2026 »
+  fields:
+    where: { compute: "{title} @ {parent.city}" }
+```
+
+`{year}` reste la valeur brute du champ (l'id de la ligne liée). Un libellé peut
+en utiliser un autre qui utilise son parent, etc. (dans une table récursive,
+`"{name} < {parent.display}"` remonte la lignée, sur une profondeur bornée).
+Sans `display`, le libellé est le premier champ — ou le libellé de la ligne liée
+si ce premier champ est une relation. Les libellés sont calculés en SQL ; une
+partie vide d'un `display` est laissée vide.
+
 ### Champs calculés (`compute`)
 
 Un champ `string`, `url` ou `number` peut être calculé au lieu d'être saisi :

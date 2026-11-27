@@ -14,6 +14,8 @@ pub struct Row {
     pub id: i64,
     pub parent_id: Option<i64>,
     pub values: Vec<Value>,
+    /// Display label (`display` template), computed by SQL.
+    pub label: String,
 }
 
 pub enum Filter<'a> {
@@ -117,8 +119,10 @@ fn field_sql(cfg: &App, table: &str, name: &str, depth: usize) -> String {
                     // In a URL, literal spaces are encoded too (the rest is the author's URL).
                     Part::Text(t) if f.kind == FieldType::Url => quote(&t.replace(' ', "%20")),
                     Part::Text(t) => quote(t),
-                    Part::Field(n) if f.kind == FieldType::Url => format!("firerow_urlencode({})", col(n)),
-                    Part::Field(n) => format!("CAST({} AS TEXT)", col(n)),
+                    Part::Field(n) if f.kind == FieldType::Url => {
+                        format!("firerow_urlencode({})", placeholder_sql(cfg, table, n, depth))
+                    }
+                    Part::Field(n) => placeholder_sql(cfg, table, n, depth),
                 })
                 .collect();
             format!("({})", items.join(" || "))
@@ -137,6 +141,57 @@ fn field_sql(cfg: &App, table: &str, name: &str, depth: usize) -> String {
         }
         None => "NULL".into(),
     }
+}
+
+/// Text of a `{...}` placeholder (display or computed format) for the row
+/// under the alias of `depth`: a field, `id`, or `<link>.<field>` where the
+/// field may be `display` (the linked row's label). NULL when empty.
+fn placeholder_sql(cfg: &App, table: &str, p: &str, depth: usize) -> String {
+    match p.split_once('.') {
+        None => format!("CAST({} AS TEXT)", field_sql(cfg, table, p, depth)),
+        Some((link, field)) => {
+            let Ok((col, target)) = cfg.resolve_link(table, link, field) else { return "NULL".into() };
+            if depth >= 2 * crate::config::MAX_DEPTH {
+                return "NULL".into(); // e.g. {parent.display} in a recursive table: stop the chain
+            }
+            let (me, sub) = (alias(depth), alias(depth + 1));
+            let value = match field {
+                "display" if !cfg.tables[&target].fields.contains_key("display") => label_sql(cfg, &target, depth + 1),
+                f => format!("CAST({} AS TEXT)", field_sql(cfg, &target, f, depth + 1)),
+            };
+            format!("(SELECT {value} FROM \"{}\" AS {sub} WHERE {sub}.id = {me}.\"{col}\")", cfg.sql(&target))
+        }
+    }
+}
+
+/// Display label of the row under the alias of `depth`: the `display`
+/// template (missing parts left empty), or the first field.
+fn label_sql(cfg: &App, table: &str, depth: usize) -> String {
+    use crate::config::{Computed, Part};
+    let t = &cfg.tables[table];
+    let quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
+    let parts = match t.display.as_deref() {
+        Some(tpl) => match Computed::parse(FieldType::String, tpl) {
+            Ok(Computed::Format(parts)) => parts,
+            _ => vec![Part::Text(tpl.to_string())],
+        },
+        None => match t.fields.get_index(0) {
+            // A relation as first field shows the linked row's label.
+            Some((name, d)) if d.field().table.is_some() && !d.field().is_computed() => {
+                vec![Part::Field(format!("{name}.display"))]
+            }
+            Some((name, _)) => vec![Part::Field(name.clone())],
+            None => vec![],
+        },
+    };
+    let items: Vec<String> = parts
+        .iter()
+        .map(|p| match p {
+            Part::Text(t) => quote(t),
+            Part::Field(f) => format!("COALESCE({}, '')", placeholder_sql(cfg, table, f, depth)),
+        })
+        .collect();
+    if items.is_empty() { "''".into() } else { format!("({})", items.join(" || ")) }
 }
 
 /// Creates missing tables and columns of an app. Never drops anything.
@@ -220,6 +275,7 @@ pub fn fetch_where(
         true => format!("{} AS \"{name}\"", field_sql(cfg, table, name, 0)),
         false => format!("\"{name}\""),
     }));
+    cols.push(format!("{} AS \"__label\"", label_sql(cfg, table, 0)));
 
     let mut sql = format!("SELECT {} FROM \"{}\" AS {}", cols.join(", "), cfg.sql(table), alias(0));
     let mut args: Vec<Value> = vec![];
@@ -288,6 +344,7 @@ pub fn fetch_where(
                 id: r.get(0)?,
                 parent_id: r.get(1)?,
                 values: (0..n).map(|i| r.get(i + 2)).collect::<Result<_, _>>()?,
+                label: r.get::<_, Option<String>>(n + 2)?.unwrap_or_default(),
             })
         })?
         .collect::<Result<_, _>>()?;
@@ -617,39 +674,9 @@ pub fn show(v: &Value) -> String {
     }
 }
 
-/// Display label of a row, using the table `display` template.
-pub fn label(t: &Table, row: &Row) -> String {
-    let value_of = |name: &str| -> Option<String> {
-        t.fields.get_index_of(name).map(|i| show(&row.values[i]))
-    };
-    let out = match &t.display {
-        Some(tpl) => {
-            let mut out = String::new();
-            let mut rest = tpl.as_str();
-            while let Some(start) = rest.find('{') {
-                out.push_str(&rest[..start]);
-                let after = &rest[start + 1..];
-                match after.find('}') {
-                    Some(end) => {
-                        let key = &after[..end];
-                        match key {
-                            "id" => out.push_str(&row.id.to_string()),
-                            _ => out.push_str(&value_of(key).unwrap_or_default()),
-                        }
-                        rest = &after[end + 1..];
-                    }
-                    None => {
-                        out.push_str(&rest[start..]);
-                        rest = "";
-                    }
-                }
-            }
-            out.push_str(rest);
-            out
-        }
-        None => row.values.first().map(show).unwrap_or_default(),
-    };
-    if out.trim().is_empty() { format!("#{}", row.id) } else { out }
+/// Display label of a row (computed by SQL from the `display` template).
+pub fn label(_t: &Table, row: &Row) -> String {
+    if row.label.trim().is_empty() { format!("#{}", row.id) } else { row.label.clone() }
 }
 
 /// Labels of the rows referenced by the relation fields of a table:
@@ -989,6 +1016,69 @@ apps:
         };
         assert!(chain(crate::config::MAX_DEPTH).is_ok());
         assert!(chain(crate::config::MAX_DEPTH + 1).unwrap_err().contains("too deeply"));
+    }
+
+    #[test]
+    fn labels_from_linked_rows() {
+        let yaml = r#"
+database: ":memory:"
+apps:
+  t:
+    tables:
+      site:
+        display: "{name} ({city})"
+        fields: { name: string, city: string }
+      year:
+        display: "{y}"
+        fields: { y: number }
+      event:
+        parent: site
+        display: "{title} | {parent.display} | {year.display}"
+        fields:
+          title: string
+          year: { type: relation, table: year }
+          where: { compute: "{title} @ {site.city}" }
+          map: { type: url, compute: "https://maps.example/?q={parent.display}" }
+      person:
+        parent: person
+        display: "{name} < {parent.display}"
+        fields: { name: string }
+      ticket:
+        fields:
+          event: { type: relation, table: event }
+"#;
+        let mut cfg: crate::config::Config = serde_yaml::from_str(yaml).unwrap();
+        cfg.finish_load().unwrap();
+        let a = &cfg.apps["t"];
+        let conn = Connection::open_in_memory().unwrap();
+        sync_schema(&conn, a).unwrap();
+        let lyon = insert(&conn, a, "site", None, &form(&[("name", "Halle"), ("city", "Lyon")])).unwrap();
+        let y = insert(&conn, a, "year", None, &form(&[("y", "2026")])).unwrap();
+        let ev = insert(&conn, a, "event", Some(lyon), &form(&[("title", "Salon"), ("year", &y.to_string())])).unwrap();
+        insert(&conn, a, "event", Some(lyon), &form(&[("title", "Sans année")])).unwrap();
+        insert(&conn, a, "ticket", None, &form(&[("event", &ev.to_string())])).unwrap();
+
+        let rows = fetch(&conn, a, "event", Filter::All, None).unwrap();
+        assert_eq!(rows[0].label, "Salon | Halle (Lyon) | 2026");
+        assert_eq!(rows[1].label, "Sans année | Halle (Lyon) | "); // missing parts stay empty
+        assert_eq!(show(&rows[0].values[2]), "Salon @ Lyon");
+        assert_eq!(show(&rows[0].values[3]), "https://maps.example/?q=Halle%20%28Lyon%29");
+        // No display: a relation as first field shows the linked row's label.
+        assert_eq!(fetch(&conn, a, "ticket", Filter::All, None).unwrap()[0].label, "Salon | Halle (Lyon) | 2026");
+
+        // Recursive labels go up the chain (bounded).
+        let jean = insert(&conn, a, "person", None, &form(&[("name", "Jean")])).unwrap();
+        let pierre = insert(&conn, a, "person", Some(jean), &form(&[("name", "Pierre")])).unwrap();
+        insert(&conn, a, "person", Some(pierre), &form(&[("name", "Julien")])).unwrap();
+        let people = fetch(&conn, a, "person", Filter::All, None).unwrap();
+        assert_eq!(people[2].label, "Julien < Pierre < Jean < ");
+
+        // Unknown links or fields are refused at load.
+        for bad in ["{title} | {nope.display}", "{title} | {parent.nope}", "{nope}"] {
+            let y = yaml.replace("{title} | {parent.display} | {year.display}", bad);
+            let mut c: crate::config::Config = serde_yaml::from_str(&y).unwrap();
+            assert!(c.finish_load().is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -75,6 +75,7 @@ apps:
       role:
         label: Roles
         parent: site
+        display: "{name} · {parent.name}"   # {link.field}: field of the parent / of a relation ({parent.display}: its label)
         fields:
           name: { type: string, required: true }
 

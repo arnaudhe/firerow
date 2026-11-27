@@ -669,29 +669,7 @@ impl App {
                 let derived = match (&f.lookup, &f.count, &f.sum) {
                     (Some(l), _, _) => {
                         let (link, field) = l.split_once('.').ok_or_else(|| anyhow!("{}: write 'lookup: <link>.<field>'", ctx()))?;
-                        // The link is `parent`, the parent table's name (unless a field has
-                        // that name), or a relation field.
-                        let relation = t
-                            .fields
-                            .get(link)
-                            .map(FieldDef::field)
-                            .filter(|lf| !lf.is_computed())
-                            .and_then(|lf| lf.table);
-                        let (link_col, target) = match (relation, &t.parent) {
-                            (Some(target), _) => (link.to_string(), target),
-                            (None, Some(p)) if link == "parent" || link == p => ("parent_id".to_string(), p.clone()),
-                            (None, None) if link == "parent" => bail!("{}: '{tname}' has no parent", ctx()),
-                            (None, _) => {
-                                let mut options = vec!["parent".to_string()];
-                                options.extend(t.parent.iter().cloned());
-                                options.extend(t.fields.iter().filter(|(_, d)| d.field().table.is_some()).map(|(n, _)| n.clone()));
-                                bail!(
-                                    "{}: '{link}' is not a link of '{tname}' (use {})",
-                                    ctx(),
-                                    options.iter().map(|o| format!("'{o}.{field}'")).collect::<Vec<_>>().join(", ")
-                                );
-                            }
-                        };
+                        let (link_col, target) = self.resolve_link(tname, link, field).with_context(ctx)?;
                         let tf = self
                             .tables
                             .get(&target)
@@ -814,10 +792,57 @@ impl App {
                 Some(c) => c
                     .fields()
                     .into_iter()
-                    .filter_map(|u| self.tables[table].fields.get_key_value(u).map(|(k, _)| (table, k.as_str())))
+                    .filter_map(|u| match u.split_once('.') {
+                        None => self.tables[table].fields.get_key_value(u).map(|(k, _)| (table, k.as_str())),
+                        Some((link, field)) => {
+                            let (_, target) = self.resolve_link(table, link, field).ok()?;
+                            let (t, _) = self.tables.get_key_value(&target)?;
+                            let (k, _) = self.tables[t].fields.get_key_value(field)?;
+                            Some((t.as_str(), k.as_str()))
+                        }
+                    })
                     .collect(),
                 None => vec![],
             },
+        }
+    }
+
+    /// A link of `table`, as written in `lookup: <link>.<field>` or a
+    /// `{<link>.<field>}` placeholder: `parent`, the parent table's name
+    /// (unless a field has that name), or a relation field.
+    /// Returns (link column, target table).
+    pub fn resolve_link(&self, table: &str, link: &str, field: &str) -> Result<(String, String)> {
+        let t = &self.tables[table];
+        let relation = t.fields.get(link).map(FieldDef::field).filter(|lf| !lf.is_computed()).and_then(|lf| lf.table);
+        match (relation, &t.parent) {
+            (Some(target), _) => Ok((link.to_string(), target)),
+            (None, Some(p)) if link == "parent" || link == p => Ok(("parent_id".to_string(), p.clone())),
+            (None, None) if link == "parent" => bail!("'{table}' has no parent"),
+            (None, _) => {
+                let mut options = vec!["parent".to_string()];
+                options.extend(t.parent.iter().cloned());
+                options.extend(t.fields.iter().filter(|(_, d)| d.field().table.is_some()).map(|(n, _)| n.clone()));
+                let options: Vec<String> = options.iter().map(|o| format!("'{o}.{field}'")).collect();
+                bail!("'{link}' is not a link of '{table}' (use {})", options.join(", "))
+            }
+        }
+    }
+
+    /// Checks a `{...}` placeholder of a display template or computed format
+    /// of `table`: `id`, a field, or `<link>.<field>` where the field may also
+    /// be `display` (the linked row's label) or `id`.
+    pub fn check_placeholder(&self, table: &str, p: &str) -> Result<()> {
+        match p.split_once('.') {
+            None if p == "id" || self.tables[table].fields.contains_key(p) => Ok(()),
+            None => bail!("unknown field '{p}' in {{{p}}} (fields, 'id', or '<link>.<field>' such as 'parent.display')"),
+            Some((link, field)) => {
+                let (_, target) = self.resolve_link(table, link, field)?;
+                if field == "id" || field == "display" || self.tables[&target].fields.contains_key(field) {
+                    Ok(())
+                } else {
+                    bail!("unknown field '{field}' in table '{target}' (in {{{p}}})")
+                }
+            }
         }
     }
 
@@ -854,9 +879,13 @@ impl App {
                     let c = Computed::parse(f.kind, expr).with_context(|| format!("table '{name}': field '{field}'"))?;
                     for used in c.fields() {
                         // Any field (computed ones too: cycles are checked below); numbers in formulas.
-                        let ok = match table.fields.get(used).map(FieldDef::field) {
-                            None => used == "id",
-                            Some(u) => !matches!(c, Computed::Formula(..)) || u.kind == FieldType::Number,
+                        let ok = match (&c, table.fields.get(used).map(FieldDef::field)) {
+                            (Computed::Format(_), _) => {
+                                self.check_placeholder(name, used).with_context(|| format!("table '{name}': field '{field}'"))?;
+                                true
+                            }
+                            (_, None) => used == "id",
+                            (_, Some(u)) => u.kind == FieldType::Number,
                         };
                         if !ok {
                             bail!("table '{name}': field '{field}' cannot use '{used}' (unknown, or not a number in a formula)");
@@ -914,6 +943,13 @@ impl App {
             if let Some(parent) = &table.parent {
                 if !self.tables.contains_key(parent) {
                     bail!("table '{name}': unknown parent table '{parent}'");
+                }
+            }
+            if let Some(Computed::Format(parts)) = table.display.as_deref().and_then(|d| Computed::parse(FieldType::String, d).ok()) {
+                for p in parts {
+                    if let Part::Field(f) = p {
+                        self.check_placeholder(name, &f).with_context(|| format!("table '{name}': display"))?;
+                    }
                 }
             }
         }
