@@ -17,7 +17,9 @@ async fn main() -> Result<()> {
 
     let conn = rusqlite::Connection::open(&cfg.database)
         .with_context(|| format!("cannot open database {}", cfg.database))?;
-    db::sync_schema(&conn, &cfg)?;
+    for app in cfg.apps.values() {
+        db::sync_schema(&conn, app).with_context(|| format!("app '{}'", app.name))?;
+    }
 
     let addr = format!("{}:{}", cfg.server.host, cfg.server.port);
     println!("firerow: {} → http://{addr}", cfg.database);

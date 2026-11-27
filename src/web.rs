@@ -13,7 +13,7 @@ use axum::{
 use maud::{DOCTYPE, Markup, PreEscaped, html};
 use rusqlite::Connection;
 
-use crate::config::{Config, FieldType, Step, ViewKind};
+use crate::config::{App, Config, FieldType, Step, ViewKind};
 use crate::db::{self, Filter, RelLabels, Row};
 
 pub struct AppState {
@@ -26,10 +26,11 @@ type St = State<Arc<AppState>>;
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(home))
-        .route("/v/{view}", get(view_page))
-        .route("/t/{table}", get(table_page))
-        .route("/t/{table}/{id}", get(record_page))
-        .route("/create/{table}", post(create))
+        .route("/a/{app}", get(app_home))
+        .route("/a/{app}/v/{view}", get(view_page))
+        .route("/a/{app}/t/{table}", get(table_page))
+        .route("/a/{app}/t/{table}/{id}", get(record_page))
+        .route("/a/{app}/create/{table}", post(create))
         .with_state(state)
 }
 
@@ -49,6 +50,16 @@ impl IntoResponse for AppError {
 }
 
 type Page = Result<Response, AppError>;
+
+/// Looks up the app named in the URL, or returns a 404 page from the handler.
+macro_rules! app_or_404 {
+    ($st:expr, $name:expr) => {
+        match $st.cfg.apps.get(&$name) {
+            Some(app) => app,
+            None => return not_found("app"),
+        }
+    };
+}
 
 fn not_found(what: &str) -> Page {
     Ok((StatusCode::NOT_FOUND, format!("{what} not found")).into_response())
@@ -88,10 +99,18 @@ const CSS: &str = r#"
 * { box-sizing: border-box; }
 body { margin:0; font:15px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
 a { color:var(--accent); text-decoration:none; } a:hover { text-decoration:underline; }
-header { display:flex; gap:1.2rem; align-items:center; flex-wrap:wrap; padding:.7rem 1.2rem;
+header { display:flex; gap:1.5rem; align-items:stretch; flex-wrap:wrap; padding:0 1.2rem;
          background:var(--card); border-bottom:1px solid var(--line); }
-header .brand { font-weight:700; color:var(--fg); margin-right:1rem; }
-header a.active { font-weight:600; border-bottom:2px solid var(--accent); }
+header .brand { font-weight:700; color:var(--fg); padding:.75rem 0; }
+nav.apps { display:flex; gap:.2rem; flex-wrap:wrap; }
+nav.apps a { padding:.75rem .9rem; color:var(--muted); font-weight:500; border-bottom:2px solid transparent; }
+nav.apps a:hover { color:var(--fg); text-decoration:none; }
+nav.apps a.active { color:var(--fg); border-bottom-color:var(--accent); }
+nav.views { display:flex; gap:.3rem; flex-wrap:wrap; padding:.45rem 1.2rem;
+            background:var(--bg); border-bottom:1px solid var(--line); }
+nav.views a { padding:.25rem .7rem; border-radius:999px; font-size:.9rem; color:var(--muted); }
+nav.views a:hover { color:var(--fg); text-decoration:none; background:var(--card); }
+nav.views a.active { background:var(--accent-bg); color:var(--accent); font-weight:600; }
 main { padding:1.2rem; }
 h1 { font-size:1.35rem; margin:0 0 1rem; } h2 { font-size:1.05rem; margin:1.4rem 0 .5rem; }
 .muted { color:var(--muted); }
@@ -127,22 +146,40 @@ button { background:var(--accent); border-color:var(--accent); color:#fff; curso
 .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:.8rem; }
 "#;
 
-fn layout(cfg: &Config, active: Option<&str>, title: &str, body: Markup) -> Response {
+/// Page skeleton: a top bar with the apps as tabs, then a bar with the views
+/// of the current app.
+fn layout(
+    root: &Config,
+    app: Option<&App>,
+    active: Option<&str>,
+    title: &str,
+    body: Markup,
+) -> Response {
     html! {
         (DOCTYPE)
         html {
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
-                title { (title) " · " (cfg.title) }
+                title { (title) " · " (root.title) }
                 style { (PreEscaped(CSS)) }
             }
             body {
                 header {
-                    a.brand href="/" { (cfg.title) }
-                    @for (name, view) in &cfg.views {
-                        a.active[active == Some(name.as_str())] href={ "/v/" (name) } {
-                            (view.title.as_deref().unwrap_or(name))
+                    a.brand href="/" { (root.title) }
+                    nav.apps {
+                        @for a in root.apps.values() {
+                            a.active[app.is_some_and(|x| x.name == a.name)] href=(a.base) { (a.title()) }
+                        }
+                    }
+                }
+                @if let Some(app) = app {
+                    nav.views {
+                        a.active[active == Some("")] href=(app.base) { "Overview" }
+                        @for (name, view) in &app.views {
+                            a.active[active == Some(name.as_str())] href={ (app.base) "/v/" (name) } {
+                                (view.title.as_deref().unwrap_or(name))
+                            }
                         }
                     }
                 }
@@ -179,32 +216,31 @@ fn input_type(kind: FieldType) -> &'static str {
 
 /// Drop-down listing every row of `target`.
 fn row_select(
-    st: &AppState,
+    cfg: &App,
     conn: &Connection,
     name: &str,
     target: &str,
     required: bool,
     empty_label: &str,
 ) -> Result<Markup, AppError> {
-    let rows = db::fetch(conn, &st.cfg, target, Filter::All, None)?;
-    let t = &st.cfg.tables[target];
+    let rows = db::fetch(conn, cfg, target, Filter::All, None)?;
+    let t = &cfg.tables[target];
     Ok(html! {
         select name=(name) required[required] {
             @if !required { option value="" { (empty_label) } }
-            @if required && rows.is_empty() { option value="" disabled selected { "(no " (st.cfg.table_label(target)) ")" } }
+            @if required && rows.is_empty() { option value="" disabled selected { "(no " (cfg.table_label(target)) ")" } }
             @for r in &rows { option value=(r.id) { (db::label(t, r)) } }
         }
     })
 }
 
 fn create_form(
-    st: &AppState,
+    cfg: &App,
     conn: &Connection,
     table: &str,
     fixed: &Fixed,
     return_to: &str,
 ) -> Result<Markup, AppError> {
-    let cfg = &st.cfg;
     let t = &cfg.tables[table];
     let hidden_value = |v: Option<i64>| v.map(|v| v.to_string()).unwrap_or_default();
 
@@ -214,7 +250,7 @@ fn create_form(
         (Some(ptable), None) => html! {
             label {
                 (cfg.table_label(ptable))
-                (row_select(st, conn, "_parent", ptable, !t.is_recursive(table), "— none —")?)
+                (row_select(cfg, conn, "_parent", ptable, !t.is_recursive(table), "— none —")?)
             }
         },
     };
@@ -226,7 +262,7 @@ fn create_form(
             continue;
         }
         let control = match &f.table {
-            Some(target) => row_select(st, conn, name, target, f.required, "—")?,
+            Some(target) => row_select(cfg, conn, name, target, f.required, "—")?,
             None => html! {
                 input type=(input_type(f.kind)) name=(name) required[f.required]
                     step=[(f.kind == FieldType::Number).then_some("any")];
@@ -239,7 +275,7 @@ fn create_form(
     Ok(html! {
         details.add {
             summary { "+ Add " (cfg.table_label(table)) }
-            form.create method="post" action={ "/create/" (table) } {
+            form.create method="post" action={ (cfg.base) "/create/" (table) } {
                 input type="hidden" name="_return" value=(return_to);
                 (parent)
                 @for i in inputs { (i) }
@@ -251,10 +287,11 @@ fn create_form(
 
 async fn create(
     State(st): St,
-    Path(table): Path<String>,
+    Path((app, table)): Path<(String, String)>,
     Form(form): Form<Vec<(String, String)>>,
 ) -> Page {
-    if !st.cfg.tables.contains_key(&table) {
+    let cfg = app_or_404!(st, app);
+    if !cfg.tables.contains_key(&table) {
         return not_found("table");
     }
     let form: HashMap<String, String> = form.into_iter().collect();
@@ -262,7 +299,7 @@ async fn create(
         .get("_return")
         .filter(|r| r.starts_with('/') && !r.starts_with("//"))
         .cloned()
-        .unwrap_or_else(|| format!("/t/{table}"));
+        .unwrap_or_else(|| format!("{}/t/{table}", cfg.base));
     let parent_id = match form.get("_parent").map(|s| s.trim()).filter(|s| !s.is_empty()) {
         None => None,
         Some(s) => match s.parse::<i64>() {
@@ -272,7 +309,7 @@ async fn create(
     };
     let res = {
         let conn = st.conn.lock().unwrap();
-        db::insert(&conn, &st.cfg, &table, parent_id, &form)
+        db::insert(&conn, cfg, &table, parent_id, &form)
     };
     Ok(match res {
         Ok(_) => Redirect::to(&back).into_response(),
@@ -289,11 +326,11 @@ fn redirect_error(back: &str, msg: &str) -> Response {
 // Values
 
 /// A field value; relations are rendered as links to the referenced row.
-fn cell(row: &Row, i: usize, rels: &RelLabels) -> Markup {
+fn cell(cfg: &App, row: &Row, i: usize, rels: &RelLabels) -> Markup {
     let v = &row.values[i];
     match (rels.get(&i), v) {
         (Some((target, labels)), rusqlite::types::Value::Integer(id)) => html! {
-            a href={ "/t/" (target) "/" (id) } {
+            a href={ (cfg.base) "/t/" (target) "/" (id) } {
                 (labels.get(id).cloned().unwrap_or_else(|| format!("#{id}")))
             }
         },
@@ -301,15 +338,15 @@ fn cell(row: &Row, i: usize, rels: &RelLabels) -> Markup {
     }
 }
 
-fn fields_table(st: &AppState, conn: &Connection, table: &str, row: &Row) -> Result<Markup, AppError> {
-    let t = &st.cfg.tables[table];
-    let rels = db::relation_labels(conn, &st.cfg, table)?;
+fn fields_table(cfg: &App, conn: &Connection, table: &str, row: &Row) -> Result<Markup, AppError> {
+    let t = &cfg.tables[table];
+    let rels = db::relation_labels(conn, cfg, table)?;
     Ok(html! {
         table.data {
             @for (i, (name, def)) in t.fields.iter().enumerate() {
                 tr {
                     th { (def.field().label.unwrap_or_else(|| name.clone())) }
-                    td { (cell(row, i, &rels)) }
+                    td { (cell(cfg, row, i, &rels)) }
                 }
             }
         }
@@ -319,15 +356,36 @@ fn fields_table(st: &AppState, conn: &Connection, table: &str, row: &Row) -> Res
 // ---------------------------------------------------------------------------
 // Pages
 
+/// List of apps (or the only app directly).
 async fn home(State(st): St) -> Page {
-    let cfg = &st.cfg;
+    let root = &st.cfg;
+    if root.apps.len() == 1 {
+        return Ok(Redirect::to(&root.apps[0].base).into_response());
+    }
     let body = html! {
-        h1 { (cfg.title) }
+        h1 { (root.title) }
+        div.cards {
+            @for app in root.apps.values() {
+                a.card href=(app.base) {
+                    strong { (app.title()) }
+                    div.muted { (app.tables.len()) " tables · " (app.views.len()) " views" }
+                }
+            }
+        }
+    };
+    Ok(layout(root, None, None, "Home", body))
+}
+
+/// Overview of an app: its views and tables.
+async fn app_home(State(st): St, Path(app): Path<String>) -> Page {
+    let cfg = app_or_404!(st, app);
+    let body = html! {
+        h1 { (cfg.title()) }
         @if !cfg.views.is_empty() {
             h2 { "Views" }
             div.cards {
                 @for (name, view) in &cfg.views {
-                    a.card href={ "/v/" (name) } {
+                    a.card href={ (cfg.base) "/v/" (name) } {
                         strong { (view.title.as_deref().unwrap_or(name)) }
                         div.muted { (view_kind_name(&view.kind)) " · " (view.kind.tables().join(" › ")) }
                     }
@@ -337,7 +395,7 @@ async fn home(State(st): St) -> Page {
         h2 { "Tables" }
         div.cards {
             @for (name, t) in &cfg.tables {
-                a.card href={ "/t/" (name) } {
+                a.card href={ (cfg.base) "/t/" (name) } {
                     strong { (cfg.table_label(name)) }
                     div.muted {
                         (t.fields.len()) " fields"
@@ -350,7 +408,7 @@ async fn home(State(st): St) -> Page {
             }
         }
     };
-    Ok(layout(cfg, None, "Home", body))
+    Ok(layout(&st.cfg, Some(cfg), Some(""), cfg.title(), body))
 }
 
 fn view_kind_name(k: &ViewKind) -> &'static str {
@@ -361,13 +419,19 @@ fn view_kind_name(k: &ViewKind) -> &'static str {
     }
 }
 
-async fn view_page(State(st): St, Path(name): Path<String>, Query(q): Query<PageQuery>, uri: Uri) -> Page {
-    let Some(view) = st.cfg.views.get(&name) else { return not_found("view") };
+async fn view_page(
+    State(st): St,
+    Path((app, name)): Path<(String, String)>,
+    Query(q): Query<PageQuery>,
+    uri: Uri,
+) -> Page {
+    let cfg = app_or_404!(st, app);
+    let Some(view) = cfg.views.get(&name) else { return not_found("view") };
     let here = return_url(&uri);
     let conn = st.conn.lock().unwrap();
     let content = match &view.kind {
         ViewKind::List { table, columns, sort, desc } => list_view(
-            &st,
+            cfg,
             &conn,
             table,
             columns.as_deref(),
@@ -375,40 +439,45 @@ async fn view_page(State(st): St, Path(name): Path<String>, Query(q): Query<Page
             &here,
         )?,
         ViewKind::Columns { path } => {
-            let steps = st.cfg.resolve_path(path)?;
-            columns_view(&st, &conn, &name, &steps, q.sel.as_deref())?
+            let steps = cfg.resolve_path(path)?;
+            columns_view(cfg, &conn, &name, &steps, q.sel.as_deref())?
         }
         ViewKind::Tree { path, max_depth } => {
-            let steps = st.cfg.resolve_path(path)?;
-            tree_view(&st, &conn, &steps, *max_depth, &here)?
+            let steps = cfg.resolve_path(path)?;
+            tree_view(cfg, &conn, &steps, *max_depth, &here)?
         }
     };
     let title = view.title.as_deref().unwrap_or(&name);
     let body = html! { h1 { (title) } (error_banner(&q)) (content) };
-    Ok(layout(&st.cfg, Some(&name), title, body))
+    Ok(layout(&st.cfg, Some(cfg), Some(&name), title, body))
 }
 
-async fn table_page(State(st): St, Path(table): Path<String>, Query(q): Query<PageQuery>, uri: Uri) -> Page {
-    if !st.cfg.tables.contains_key(&table) {
+async fn table_page(
+    State(st): St,
+    Path((app, table)): Path<(String, String)>,
+    Query(q): Query<PageQuery>,
+    uri: Uri,
+) -> Page {
+    let cfg = app_or_404!(st, app);
+    if !cfg.tables.contains_key(&table) {
         return not_found("table");
     }
     let conn = st.conn.lock().unwrap();
-    let content = list_view(&st, &conn, &table, None, None, &return_url(&uri))?;
-    let title = st.cfg.table_label(&table);
+    let content = list_view(cfg, &conn, &table, None, None, &return_url(&uri))?;
+    let title = cfg.table_label(&table);
     let body = html! { h1 { (title) } (error_banner(&q)) (content) };
-    Ok(layout(&st.cfg, None, title, body))
+    Ok(layout(&st.cfg, Some(cfg), None, title, body))
 }
 
 /// Flat table of rows.
 fn list_view(
-    st: &AppState,
+    cfg: &App,
     conn: &Connection,
     table: &str,
     columns: Option<&[String]>,
     sort: Option<(&str, bool)>,
     here: &str,
 ) -> Result<Markup, AppError> {
-    let cfg = &st.cfg;
     let t = &cfg.tables[table];
     let rows = db::fetch(conn, cfg, table, Filter::All, sort)?;
     let rels = db::relation_labels(conn, cfg, table)?;
@@ -439,13 +508,13 @@ fn list_view(
             tbody {
                 @for r in &rows {
                     tr {
-                        td { a href={ "/t/" (table) "/" (r.id) } { "#" (r.id) } }
+                        td { a href={ (cfg.base) "/t/" (table) "/" (r.id) } { "#" (r.id) } }
                         @if let Some(ptable) = &t.parent {
                             td { @if let Some((pid, plabel)) = r.parent_id.and_then(|p| parents.get(&p).map(|l| (p, l))) {
-                                a href={ "/t/" (ptable) "/" (pid) } { (plabel) }
+                                a href={ (cfg.base) "/t/" (ptable) "/" (pid) } { (plabel) }
                             } }
                         }
-                        @for (i, _) in &shown { td { (cell(r, *i, &rels)) } }
+                        @for (i, _) in &shown { td { (cell(cfg, r, *i, &rels)) } }
                     }
                 }
                 @if rows.is_empty() {
@@ -453,12 +522,12 @@ fn list_view(
                 }
             }
         }
-        (create_form(st, conn, table, &vec![], here)?)
+        (create_form(cfg, conn, table, &vec![], here)?)
     })
 }
 
 /// Step at depth `i` of a path, following the recursion of the last step past its end.
-fn step_at(cfg: &Config, steps: &[Step], i: usize) -> Option<Step> {
+fn step_at(cfg: &App, steps: &[Step], i: usize) -> Option<Step> {
     if let Some(s) = steps.get(i) {
         return Some(s.clone());
     }
@@ -482,7 +551,7 @@ fn under(step: &Step, id: i64) -> (Filter<'_>, Fixed) {
 }
 
 /// "via year" note when a step follows a relation field rather than the parent.
-fn via(cfg: &Config, step: &Step) -> Option<String> {
+fn via(cfg: &App, step: &Step) -> Option<String> {
     match step.link.as_deref() {
         None | Some("parent_id") => None,
         Some(f) => Some(
@@ -493,13 +562,12 @@ fn via(cfg: &Config, step: &Step) -> Option<String> {
 
 /// Miller columns.
 fn columns_view(
-    st: &AppState,
+    cfg: &App,
     conn: &Connection,
     view: &str,
     steps: &[Step],
     sel: Option<&str>,
 ) -> Result<Markup, AppError> {
-    let cfg = &st.cfg;
     let sel: Vec<i64> = sel
         .unwrap_or("")
         .split(',')
@@ -527,7 +595,7 @@ fn columns_view(
         // Ignore stale selections that are not in this column.
         let selected = sel.get(i).copied().filter(|id| rows.iter().any(|r| r.id == *id));
         let joined = prefix.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-        let here = if joined.is_empty() { format!("/v/{view}") } else { format!("/v/{view}?sel={joined}") };
+        let here = if joined.is_empty() { format!("{}/v/{view}", cfg.base) } else { format!("{}/v/{view}?sel={joined}", cfg.base) };
         let link_prefix = if joined.is_empty() { String::new() } else { format!("{joined},") };
         cols.push(Column { step, rows, selected, fixed, link_prefix, here });
         match selected {
@@ -556,12 +624,12 @@ fn columns_view(
                 @if c.rows.is_empty() { div.empty { "empty" } }
                 ul {
                     @for r in &c.rows {
-                        li { a.sel[c.selected == Some(r.id)] href={ "/v/" (view) "?sel=" (c.link_prefix) (r.id) } {
+                        li { a.sel[c.selected == Some(r.id)] href={ (cfg.base) "/v/" (view) "?sel=" (c.link_prefix) (r.id) } {
                             (db::label(t, r))
                         } }
                     }
                 }
-                (create_form(st, conn, &c.step.table, &c.fixed, &c.here)?)
+                (create_form(cfg, conn, &c.step.table, &c.fixed, &c.here)?)
             }
         });
     }
@@ -569,8 +637,8 @@ fn columns_view(
         Some((table, row)) => Some(html! {
             div.col {
                 h3 { (cfg.table_label(table)) " #" (row.id) }
-                (fields_table(st, conn, table, row)?)
-                div.empty { a href={ "/t/" (table) "/" (row.id) } { "Open record →" } }
+                (fields_table(cfg, conn, table, row)?)
+                div.empty { a href={ (cfg.base) "/t/" (table) "/" (row.id) } { "Open record →" } }
             }
         }),
         None => None,
@@ -585,25 +653,24 @@ fn columns_view(
 
 /// Nested tree.
 fn tree_view(
-    st: &AppState,
+    cfg: &App,
     conn: &Connection,
     steps: &[Step],
     max_depth: usize,
     here: &str,
 ) -> Result<Markup, AppError> {
-    let cfg = &st.cfg;
     let rec = cfg.recursion(steps);
     let (filter, fixed) = root_of(steps, &rec);
     let root = &steps[0];
     let rows = db::fetch(conn, cfg, &root.table, filter, None)?;
     Ok(html! {
-        div.tree { (tree_level(st, conn, steps, 0, root, &rows, max_depth)?) }
-        (create_form(st, conn, &root.table, &fixed, here)?)
+        div.tree { (tree_level(cfg, conn, steps, 0, root, &rows, max_depth)?) }
+        (create_form(cfg, conn, &root.table, &fixed, here)?)
     })
 }
 
 fn tree_level(
-    st: &AppState,
+    cfg: &App,
     conn: &Connection,
     steps: &[Step],
     depth: usize,
@@ -611,7 +678,6 @@ fn tree_level(
     rows: &[Row],
     max_depth: usize,
 ) -> Result<Markup, AppError> {
-    let cfg = &st.cfg;
     let t = &cfg.tables[&step.table];
     let next = step_at(cfg, steps, depth + 1);
     let mut items = vec![];
@@ -619,13 +685,13 @@ fn tree_level(
         let children = match (&next, depth + 1 < max_depth) {
             (Some(ns), true) => {
                 let kids = db::fetch(conn, cfg, &ns.table, under(ns, r.id).0, None)?;
-                if kids.is_empty() { None } else { Some(tree_level(st, conn, steps, depth + 1, ns, &kids, max_depth)?) }
+                if kids.is_empty() { None } else { Some(tree_level(cfg, conn, steps, depth + 1, ns, &kids, max_depth)?) }
             }
             _ => None,
         };
         items.push(html! {
             li {
-                a href={ "/t/" (step.table) "/" (r.id) } { (db::label(t, r)) }
+                a href={ (cfg.base) "/t/" (step.table) "/" (r.id) } { (db::label(t, r)) }
                 span.kind { (cfg.table_label(&step.table)) }
                 @if let Some(v) = via(cfg, step) { span.via { "via " (v) } }
                 @if let Some(c) = children { (c) }
@@ -639,11 +705,11 @@ fn tree_level(
 /// rows of every table linked to this one through a relation field.
 async fn record_page(
     State(st): St,
-    Path((table, id)): Path<(String, i64)>,
+    Path((app, table, id)): Path<(String, String, i64)>,
     Query(q): Query<PageQuery>,
     uri: Uri,
 ) -> Page {
-    let cfg = &st.cfg;
+    let cfg = app_or_404!(st, app);
     if !cfg.tables.contains_key(&table) {
         return not_found("table");
     }
@@ -683,22 +749,22 @@ async fn record_page(
             }
             @if kids.is_empty() { p.muted { "None." } }
             ul {
-                @for k in &kids { li { a href={ "/t/" (child) "/" (k.id) } { (db::label(ct, k)) } } }
+                @for k in &kids { li { a href={ (cfg.base) "/t/" (child) "/" (k.id) } { (db::label(ct, k)) } } }
             }
-            (create_form(&st, &conn, child, &fixed, &here)?)
+            (create_form(cfg, &conn, child, &fixed, &here)?)
         });
     }
 
     let label = db::label(&cfg.tables[&table], &row);
     let body = html! {
         div.crumbs {
-            a href={ "/t/" (table) } { (cfg.table_label(&table)) }
-            @for (t, pid, l) in &crumbs { " › " a href={ "/t/" (t) "/" (pid) } { (l) } }
+            a href={ (cfg.base) "/t/" (table) } { (cfg.table_label(&table)) }
+            @for (t, pid, l) in &crumbs { " › " a href={ (cfg.base) "/t/" (t) "/" (pid) } { (l) } }
         }
         h1 { (label) }
         (error_banner(&q))
-        (fields_table(&st, &conn, &table, &row)?)
+        (fields_table(cfg, &conn, &table, &row)?)
         @for s in sections { (s) }
     };
-    Ok(layout(cfg, None, &label, body))
+    Ok(layout(&st.cfg, Some(cfg), None, &label, body))
 }

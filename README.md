@@ -1,8 +1,8 @@
 # firerow
 
-Viewer web pour une base SQLite à données hiérarchiques (site › année › événement,
-personne › enfant, site › rôle › utilisateur…). Le schéma et les vues sont
-entièrement définis dans un fichier YAML.
+Viewer web pour une base SQLite à données hiérarchiques (site › événement,
+personne › enfant, site › rôle › utilisateur…). Les applications, leurs schémas
+et leurs vues sont entièrement définis dans un fichier YAML.
 
 ```bash
 cargo run -- examples/demo.yaml
@@ -16,30 +16,47 @@ title: Demo
 database: demo.db        # relatif au fichier de config ; créé si absent
 server: { host: 127.0.0.1, port: 8080 }
 
-tables:
-  site:
-    label: Sites                 # optionnel
-    display: "{name} ({city})"   # gabarit d'affichage d'une ligne (défaut : 1er champ)
-    fields:
-      name: { type: string, required: true, label: Nom }
-      city: string               # forme courte : nom: type
-  year:
-    fields: { year: number }
-  event:
-    parent: site                 # chaque événement appartient à un site…
-    fields:
-      title: string
-      year: { type: relation, table: year }   # …et est lié à une année
-  person:
-    parent: person               # table récursive (personne / enfant)
-    fields: { name: string, birth: date }
+apps:
+  org:                           # une application = des tables et des vues isolées
+    title: Organisation
+    tables:
+      site:
+        label: Sites                 # optionnel
+        display: "{name} ({city})"   # gabarit d'affichage d'une ligne (défaut : 1er champ)
+        fields:
+          name: { type: string, required: true, label: Nom }
+          city: string               # forme courte : nom: type
+      year:
+        fields: { year: number }
+      event:
+        parent: site                 # chaque événement appartient à un site…
+        fields:
+          title: string
+          year: { type: relation, table: year }   # …et est lié à une année
+    views:
+      sites: { type: columns, path: [site, event] }   # via le parent
+      years: { type: columns, path: [year, event] }   # via la relation (ou event.year)
+      list:  { type: list, table: event, sort: title }
 
-views:
-  sites:   { type: columns, path: [site, event] }       # via le parent
-  years:   { type: columns, path: [year, event] }       # via la relation (ou event.year)
-  family:  { type: tree, path: [person], max_depth: 20 }
-  years:   { type: list, table: year, columns: [year], sort: year, desc: true }
+  family:
+    title: Famille
+    tables:
+      person:
+        parent: person               # table récursive (personne / enfant)
+        fields: { name: string, birth: date }
+    views:
+      tree: { type: tree, path: [person], max_depth: 20 }
 ```
+
+### Applications
+
+Chaque application regroupe ses propres tables et vues : une relation, un
+parent ou une vue ne peut référencer que des tables de la même application.
+Dans SQLite, la table `site` de l'application `org` est stockée sous le nom
+`org_site` (un conflit de noms entre applications est signalé au démarrage).
+
+L'interface affiche les applications en onglets dans le bandeau du haut et,
+en dessous, les vues de l'application courante.
 
 Types de champs : `string`, `number`, `date` (`YYYY-MM-DD`), `datetime` (`YYYY-MM-DD HH:MM:SS`)
 et `relation` (avec `table: <cible>`).
@@ -75,6 +92,7 @@ ou `table.champ` (relation explicite).
 Chaque vue propose un formulaire de création, le parent étant pré-rempli selon
 le contexte (sélection dans la colonne précédente) ou choisi dans une liste.
 
-Pages génériques : `/t/<table>` (toutes les lignes) et `/t/<table>/<id>`
+URL : `/a/<app>` (aperçu des vues et tables), `/a/<app>/v/<vue>`, et les pages
+génériques `/a/<app>/t/<table>` (toutes les lignes) et `/a/<app>/t/<table>/<id>`
 (fiche : fil d'ariane des parents, champs, enfants de chaque table fille et
 création d'enfants).

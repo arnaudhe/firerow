@@ -1,4 +1,5 @@
-//! YAML configuration: database location, table schemas and views.
+//! YAML configuration: database location and applications, each with its
+//! own table schemas and views.
 
 use std::path::Path;
 
@@ -14,6 +15,21 @@ pub struct Config {
     pub database: String,
     #[serde(default)]
     pub server: ServerConfig,
+    pub apps: IndexMap<String, App>,
+}
+
+/// An application: an isolated set of tables and views, shown as a tab.
+/// Its tables are stored in SQLite as `<app>_<table>`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct App {
+    /// Key of the app in the config (filled at load).
+    #[serde(skip)]
+    pub name: String,
+    /// URL prefix of the app pages, `/a/<name>` (filled at load).
+    #[serde(skip)]
+    pub base: String,
+    pub title: Option<String>,
     pub tables: IndexMap<String, Table>,
     #[serde(default)]
     pub views: IndexMap<String, View>,
@@ -195,8 +211,34 @@ impl Config {
                 cfg.database = dir.join(db).to_string_lossy().into_owned();
             }
         }
-        cfg.validate()?;
+        if cfg.apps.is_empty() {
+            bail!("no apps defined");
+        }
+        let mut sql_names: std::collections::HashMap<String, String> = Default::default();
+        for (name, app) in cfg.apps.iter_mut() {
+            check_ident("app", name)?;
+            app.name = name.clone();
+            app.base = format!("/a/{name}");
+            app.validate().with_context(|| format!("app '{name}'"))?;
+            for t in app.tables.keys() {
+                let sql = app.sql(t);
+                if let Some(other) = sql_names.insert(sql.clone(), format!("{name}.{t}")) {
+                    bail!("tables {other} and {name}.{t} would both be stored as '{sql}'");
+                }
+            }
+        }
         Ok(cfg)
+    }
+}
+
+impl App {
+    pub fn title(&self) -> &str {
+        self.title.as_deref().unwrap_or(&self.name)
+    }
+
+    /// Name of the SQLite table storing `table`.
+    pub fn sql(&self, table: &str) -> String {
+        format!("{}_{table}", self.name)
     }
 
     fn validate(&self) -> Result<()> {
@@ -313,7 +355,6 @@ impl Config {
         self.tables[name].label.as_deref().unwrap_or(name)
     }
 
-    /// Tables whose parent is `name`.
     /// `(table, field)` pairs of relation fields pointing to `name`.
     pub fn relations_to<'a>(&'a self, name: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
         self.tables
@@ -321,6 +362,7 @@ impl Config {
             .flat_map(move |(tn, t)| t.relations_to(name).map(move |f| (tn.as_str(), f)))
     }
 
+    /// Tables whose parent is `name`.
     pub fn children_of<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
         self.tables
             .iter()

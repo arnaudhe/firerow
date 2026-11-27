@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use chrono::{NaiveDate, NaiveDateTime};
 use rusqlite::{Connection, params_from_iter, types::Value};
 
-use crate::config::{Config, Field, FieldType, Table};
+use crate::config::{App, Field, FieldType, Table};
 
 /// One row of a configured table. `values` follow the order of the table fields.
 #[derive(Debug, Clone)]
@@ -24,29 +24,31 @@ pub enum Filter<'a> {
     Id(i64),
 }
 
-fn column_def(name: &str, f: &Field) -> String {
+fn column_def(cfg: &App, name: &str, f: &Field) -> String {
     match f.kind {
         FieldType::Number => format!("\"{name}\" NUMERIC"),
         FieldType::String | FieldType::Date | FieldType::Datetime => format!("\"{name}\" TEXT"),
         FieldType::Relation => format!(
             "\"{name}\" INTEGER REFERENCES \"{}\"(id) ON DELETE SET NULL",
-            f.table.as_deref().unwrap_or_default()
+            cfg.sql(f.table.as_deref().unwrap_or_default())
         ),
     }
 }
 
-/// Creates missing tables and columns. Never drops anything.
-pub fn sync_schema(conn: &Connection, cfg: &Config) -> Result<()> {
+/// Creates missing tables and columns of an app. Never drops anything.
+pub fn sync_schema(conn: &Connection, cfg: &App) -> Result<()> {
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-    for (name, table) in &cfg.tables {
+    for (key, table) in &cfg.tables {
+        let name = &cfg.sql(key);
         let mut cols = vec!["id INTEGER PRIMARY KEY AUTOINCREMENT".to_string()];
         if let Some(parent) = &table.parent {
             cols.push(format!(
-                "parent_id INTEGER REFERENCES \"{parent}\"(id) ON DELETE CASCADE"
+                "parent_id INTEGER REFERENCES \"{}\"(id) ON DELETE CASCADE",
+                cfg.sql(parent)
             ));
         }
         for (field, def) in &table.fields {
-            cols.push(column_def(field, &def.field()));
+            cols.push(column_def(cfg, field, &def.field()));
         }
         conn.execute(&format!("CREATE TABLE IF NOT EXISTS \"{name}\" ({})", cols.join(", ")), [])
             .with_context(|| format!("creating table {name}"))?;
@@ -62,7 +64,7 @@ pub fn sync_schema(conn: &Connection, cfg: &Config) -> Result<()> {
         for (field, def) in &table.fields {
             if !existing.contains(field) {
                 conn.execute(
-                    &format!("ALTER TABLE \"{name}\" ADD COLUMN {}", column_def(field, &def.field())),
+                    &format!("ALTER TABLE \"{name}\" ADD COLUMN {}", column_def(cfg, field, &def.field())),
                     [],
                 )
                 .with_context(|| format!("adding column {name}.{field}"))?;
@@ -88,7 +90,7 @@ pub fn sync_schema(conn: &Connection, cfg: &Config) -> Result<()> {
 
 pub fn fetch(
     conn: &Connection,
-    cfg: &Config,
+    cfg: &App,
     table: &str,
     filter: Filter,
     sort: Option<(&str, bool)>,
@@ -99,7 +101,7 @@ pub fn fetch(
     cols.push(if has_parent { "parent_id".into() } else { "NULL".into() });
     cols.extend(t.fields.keys().map(|f| format!("\"{f}\"")));
 
-    let mut sql = format!("SELECT {} FROM \"{table}\"", cols.join(", "));
+    let mut sql = format!("SELECT {} FROM \"{}\"", cols.join(", "), cfg.sql(table));
     let mut args: Vec<Value> = vec![];
     match filter {
         Filter::All => {}
@@ -135,7 +137,7 @@ pub fn fetch(
     Ok(rows)
 }
 
-pub fn get(conn: &Connection, cfg: &Config, table: &str, id: i64) -> Result<Option<Row>> {
+pub fn get(conn: &Connection, cfg: &App, table: &str, id: i64) -> Result<Option<Row>> {
     Ok(fetch(conn, cfg, table, Filter::Id(id), None)?.into_iter().next())
 }
 
@@ -143,7 +145,7 @@ pub fn get(conn: &Connection, cfg: &Config, table: &str, id: i64) -> Result<Opti
 /// Returns a user-facing error message on validation failure.
 pub fn insert(
     conn: &Connection,
-    cfg: &Config,
+    cfg: &App,
     table: &str,
     parent_id: Option<i64>,
     form: &HashMap<String, String>,
@@ -182,7 +184,7 @@ pub fn insert(
     }
     let marks = vec!["?"; cols.len()].join(", ");
     conn.execute(
-        &format!("INSERT INTO \"{table}\" ({}) VALUES ({marks})", cols.join(", ")),
+        &format!("INSERT INTO \"{}\" ({}) VALUES ({marks})", cfg.sql(table), cols.join(", ")),
         params_from_iter(args),
     )
     .map_err(|e| e.to_string())?;
@@ -266,7 +268,7 @@ pub fn label(t: &Table, row: &Row) -> String {
 /// field index → (target table, id → label).
 pub type RelLabels = HashMap<usize, (String, HashMap<i64, String>)>;
 
-pub fn relation_labels(conn: &Connection, cfg: &Config, table: &str) -> Result<RelLabels> {
+pub fn relation_labels(conn: &Connection, cfg: &App, table: &str) -> Result<RelLabels> {
     let mut out = RelLabels::new();
     for (i, def) in cfg.tables[table].fields.values().enumerate() {
         if let Some(target) = def.field().table {
