@@ -200,6 +200,31 @@ colonnes manquantes sont créées (rien n'est jamais supprimé).
 | `split`   | liste de toutes les lignes d'une `table` à gauche (`fields` optionnels sous chaque ligne, filtre, bouton Create) et fiche complète de la ligne sélectionnée à droite (alias : `details`) |
 | `tree`    | arbre imbriqué le long de `path`, avec récursion de la dernière table jusqu'à `max_depth` |
 
+### Filtrer, trier, grouper (`list` et `split`)
+
+```yaml
+events:
+  type: list
+  table: event
+  filter:                          # conditions combinées (ET)
+    status: { not: cancelled }     # valeur, [valeurs], null, ou { not: ... }
+    category: [fair, festival]
+  sort: starts_at                  # tri initial (desc: true pour décroissant)
+  desc: true
+  group: year                      # onglets par valeur du champ
+```
+
+- `filter` restreint les lignes affichées (en SQL). Pour un champ `relation`,
+  la valeur est l'`id` de la ligne cible. `{ not: x }` garde aussi les lignes
+  sans valeur.
+- `sort` / `desc` fixent l'ordre ; dans une table, un clic sur un en-tête
+  re-trie ensuite.
+- `group` ajoute une barre d'onglets « All » + une par valeur, avec le nombre
+  de lignes (badges colorés pour un `enum`, dans l'ordre de ses `values` ;
+  numérique ou alphabétique sinon ; « None » en dernier). Au-delà de 7
+  valeurs, les onglets deviennent une liste déroulante. Le groupe choisi est
+  dans l'URL (`?g=…`).
+
 Pour `columns` et `tree`, `fields: { <table>: [champs…] }` choisit les champs
 affichés sous (ou à côté de) chaque ligne. Dans la vue colonnes, cliquer sur une ligne affiche ses enfants dans la colonne
 suivante ; dans la dernière colonne, cela ouvre directement sa fiche dans la

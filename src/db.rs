@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use chrono::{NaiveDate, NaiveDateTime};
 use rusqlite::{Connection, params_from_iter, types::Value};
 
-use crate::config::{App, Field, FieldType, Table};
+use crate::config::{App, Condition, Field, FieldType, Table};
 
 /// One row of a configured table. `values` follow the order of the table fields.
 #[derive(Debug, Clone)]
@@ -97,6 +97,18 @@ pub fn fetch(
     filter: Filter,
     sort: Option<(&str, bool)>,
 ) -> Result<Vec<Row>> {
+    fetch_where(conn, cfg, table, filter, &[], sort)
+}
+
+/// Like `fetch`, with extra conditions on field values (view filters).
+pub fn fetch_where(
+    conn: &Connection,
+    cfg: &App,
+    table: &str,
+    filter: Filter,
+    conditions: &[Condition],
+    sort: Option<(&str, bool)>,
+) -> Result<Vec<Row>> {
     let t = &cfg.tables[table];
     let has_parent = t.parent.is_some();
     let mut cols = vec!["id".to_string()];
@@ -118,6 +130,24 @@ pub fn fetch(
             args.push(Value::Integer(id));
         }
         Filter::Link(col, None) => sql.push_str(&format!(" WHERE \"{col}\" IS NULL")),
+    }
+    for c in conditions {
+        let col = format!("\"{}\"", c.field);
+        let vals: Vec<&String> = c.values.iter().flatten().collect();
+        let has_null = c.values.iter().any(Option::is_none);
+        let marks = vec!["?"; vals.len()].join(", ");
+        // Values are bound as text: SQLite converts them for NUMERIC/INTEGER columns.
+        let cond = match (c.negate, vals.is_empty(), has_null) {
+            (false, false, false) => format!("{col} IN ({marks})"),
+            (false, false, true) => format!("({col} IN ({marks}) OR {col} IS NULL)"),
+            (false, true, _) => format!("{col} IS NULL"),
+            (true, false, false) => format!("({col} IS NULL OR {col} NOT IN ({marks}))"),
+            (true, false, true) => format!("({col} IS NOT NULL AND {col} NOT IN ({marks}))"),
+            (true, true, _) => format!("{col} IS NOT NULL"),
+        };
+        sql.push_str(if sql.contains(" WHERE ") { " AND " } else { " WHERE " });
+        sql.push_str(&cond);
+        args.extend(vals.into_iter().map(|v| Value::Text(v.clone())));
     }
     let (sort_col, desc) = sort.unwrap_or(("id", false));
     sql.push_str(&format!(

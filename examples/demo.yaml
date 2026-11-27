@@ -114,6 +114,15 @@ apps:
         type: split             # every row on the left, the selected record on the right
         table: site
         fields: [city, website]
+        sort: name
+
+      members:
+        title: Members
+        type: split
+        table: user
+        fields: [email]
+        sort: last_name
+        group: access
 
       events:
         title: All events
@@ -122,6 +131,17 @@ apps:
         columns: [title, status, category, year, starts_at, attendees]
         sort: starts_at
         desc: true
+        group: status             # tabs (a drop-down beyond 7 values)
+
+      active:
+        title: Active events
+        type: list
+        table: event
+        columns: [title, status, category, starts_at, attendees]
+        filter:                   # value, [values], null or { not: ... }
+          status: { not: cancelled }
+        sort: starts_at
+        group: year
 
   family:
     title: Family
@@ -152,6 +172,7 @@ apps:
         type: split
         table: person
         fields: [birth]
+        sort: birth
 
       genealogy:
         title: Genealogy (columns)

@@ -257,9 +257,8 @@ pub enum ViewKind {
         table: String,
         /// Fields to show (defaults to all).
         columns: Option<Vec<String>>,
-        sort: Option<String>,
-        #[serde(default)]
-        desc: bool,
+        #[serde(flatten)]
+        rows: RowOptions,
     },
     /// Miller columns: select a row in a column to see its children in the next.
     /// If the last table of the path is recursive, columns keep going.
@@ -276,6 +275,8 @@ pub enum ViewKind {
         /// Fields shown under each row of the list (the viewer can change them).
         #[serde(default)]
         fields: Vec<String>,
+        #[serde(flatten)]
+        rows: RowOptions,
     },
     /// Nested tree following the path (and recursion of the last table).
     Tree {
@@ -286,6 +287,89 @@ pub enum ViewKind {
         #[serde(default = "default_depth")]
         max_depth: usize,
     },
+}
+
+/// Which rows of a table a `list` / `split` view shows, in which order, and
+/// how they are grouped.
+#[derive(Debug, Default, Deserialize)]
+pub struct RowOptions {
+    /// Field → accepted value(s): `status: confirmed`, `year: [1, 2]`,
+    /// `category: null`, `status: { not: cancelled }`.
+    #[serde(default)]
+    pub filter: IndexMap<String, FilterDef>,
+    pub sort: Option<String>,
+    #[serde(default)]
+    pub desc: bool,
+    /// Field whose values split the rows into tabs (or a drop-down when many).
+    pub group: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum FilterDef {
+    Not { not: FilterValues },
+    Is(FilterValues),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum FilterValues {
+    Many(Vec<serde_yaml::Value>),
+    One(serde_yaml::Value),
+}
+
+/// A filter condition, resolved: `None` stands for NULL.
+#[derive(Debug, Clone)]
+pub struct Condition {
+    pub field: String,
+    pub values: Vec<Option<String>>,
+    pub negate: bool,
+}
+
+impl RowOptions {
+    pub fn conditions(&self) -> Result<Vec<Condition>> {
+        self.filter
+            .iter()
+            .map(|(field, def)| {
+                let (values, negate) = match def {
+                    FilterDef::Not { not } => (not, true),
+                    FilterDef::Is(v) => (v, false),
+                };
+                let list: Vec<&serde_yaml::Value> = match values {
+                    FilterValues::Many(v) => v.iter().collect(),
+                    FilterValues::One(v) => vec![v],
+                };
+                let values = list
+                    .into_iter()
+                    .map(|v| match v {
+                        serde_yaml::Value::Null => Ok(None),
+                        serde_yaml::Value::Bool(b) => Ok(Some(b.to_string())),
+                        serde_yaml::Value::Number(n) => Ok(Some(n.to_string())),
+                        serde_yaml::Value::String(s) => Ok(Some(s.clone())),
+                        _ => bail!("filter on '{field}': values must be scalars"),
+                    })
+                    .collect::<Result<_>>()?;
+                Ok(Condition { field: field.clone(), values, negate })
+            })
+            .collect()
+    }
+
+    pub fn sort(&self) -> Option<(&str, bool)> {
+        self.sort.as_deref().map(|s| (s, self.desc))
+    }
+
+    fn validate(&self, t: &Table, table: &str) -> Result<()> {
+        self.conditions()?;
+        for f in self.filter.keys().chain(self.sort.iter()).chain(self.group.iter()) {
+            if !t.fields.contains_key(f) && f != "id" {
+                bail!("unknown field '{f}' in table '{table}'");
+            }
+        }
+        if self.group.as_deref() == Some("id") {
+            bail!("cannot group on 'id'");
+        }
+        Ok(())
+    }
 }
 
 fn default_depth() -> usize {
@@ -488,7 +572,7 @@ impl App {
                 {
                     bail!("view '{vname}': unknown table '{table}'");
                 }
-                ViewKind::Split { table, fields } => {
+                ViewKind::Split { table, fields, .. } => {
                     for f in fields {
                         if !self.tables[table].fields.contains_key(f) {
                             bail!("view '{vname}': unknown field '{f}' in table '{table}'");
@@ -497,9 +581,12 @@ impl App {
                 }
                 ViewKind::List { .. } => {}
             }
-            if let ViewKind::List { table, columns, sort, .. } = &view.kind {
+            if let ViewKind::List { table, rows, .. } | ViewKind::Split { table, rows, .. } = &view.kind {
+                rows.validate(&self.tables[table], table).with_context(|| format!("view '{vname}'"))?;
+            }
+            if let ViewKind::List { table, columns, .. } = &view.kind {
                 let t = &self.tables[table];
-                for c in columns.iter().flatten().chain(sort.iter()) {
+                for c in columns.iter().flatten() {
                     if !t.fields.contains_key(c) && c != "id" {
                         bail!("view '{vname}': unknown field '{c}' in table '{table}'");
                     }

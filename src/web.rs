@@ -16,7 +16,7 @@ use indexmap::IndexMap;
 use rusqlite::Connection;
 
 use crate::auth::{self, Sessions};
-use crate::config::{App, Config, FieldType, Step, ViewKind};
+use crate::config::{App, Config, FieldType, RowOptions, Step, ViewKind};
 use crate::db::{self, Filter, RelLabels, Row};
 
 pub struct AppState {
@@ -186,6 +186,8 @@ struct PageQuery {
     partial: Option<String>,
     /// Page behind the modal, where its forms return to.
     back: Option<String>,
+    /// Selected group of a grouped view (`__null__` = rows without a value).
+    g: Option<String>,
 }
 
 /// `url` with `key=value` set (replacing a previous value) and no `error`.
@@ -241,6 +243,7 @@ const CSS: &str = r#"
 [data-accent=pink] { --accent:var(--a-pink); } [data-accent=yellow] { --accent:var(--a-yellow); }
 [data-accent=gray] { --accent:var(--a-gray); }
 * { box-sizing: border-box; }
+[hidden] { display:none !important; }
 body { margin:0; font:15px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
 a { color:var(--accent); text-decoration:none; } a:hover { text-decoration:underline; }
 header { display:flex; gap:1.5rem; align-items:stretch; flex-wrap:wrap; padding:0 1.2rem;
@@ -422,6 +425,15 @@ button.modal-close:hover { background:var(--bg); color:var(--fg); }
   .split-list { position:static; }
   .split-list .col { max-height:50vh; }
 }
+/* groups */
+nav.group-tabs { display:flex; gap:.2rem; flex-wrap:wrap; border-bottom:1px solid var(--line); margin:0 0 1.1rem; }
+nav.group-tabs a.tab { display:inline-flex; align-items:center; gap:.1rem; padding:.5rem .8rem; color:var(--muted);
+       border-bottom:2px solid transparent; margin-bottom:-1px; font-weight:500; }
+nav.group-tabs a.tab:hover { color:var(--fg); text-decoration:none; }
+nav.group-tabs a.tab.active { color:var(--fg); border-bottom-color:var(--accent); font-weight:600; }
+nav.group-tabs a.tab .pill { margin-left:.4rem; }
+form.group-select { margin:0 0 1.1rem; }
+form.group-select select { padding:.45rem .6rem; border-radius:8px; min-width:220px; }
 "#;
 
 /// A filter box is shown on tables and columns with more rows than this.
@@ -1079,20 +1091,23 @@ async fn view_page(
     let here = return_url(&uri);
     let conn = st.conn.lock().unwrap();
     let content = match &view.kind {
-        ViewKind::List { table, columns, sort, desc } => list_view(
+        ViewKind::List { table, columns, rows } => list_view(
             cfg,
             &conn,
+            Some(&name),
             table,
             columns.as_deref(),
-            sort.as_deref().map(|s| (s, *desc)),
+            Some(rows),
+            q.g.as_deref(),
             &here,
         )?,
         ViewKind::Columns { path, fields } => {
             let steps = cfg.resolve_path(path)?;
             columns_view(cfg, &conn, &name, &steps, fields, q.sel.as_deref())?
         }
-        ViewKind::Split { table, fields } => {
-            split_view(cfg, &conn, &name, table, fields, q.sel.as_deref(), q.error.as_deref().filter(|_| q.open.is_none()))?
+        ViewKind::Split { table, fields, rows } => {
+            let error = q.error.as_deref().filter(|_| q.open.is_none());
+            split_view(cfg, &conn, &name, table, fields, rows, q.g.as_deref(), q.sel.as_deref(), error)?
         }
         ViewKind::Tree { path, fields, max_depth } => {
             let steps = cfg.resolve_path(path)?;
@@ -1116,25 +1131,181 @@ async fn table_page(
         return not_found("table");
     }
     let conn = st.conn.lock().unwrap();
-    let content = list_view(cfg, &conn, &table, None, None, &return_url(&uri))?;
+    let content = list_view(cfg, &conn, None, &table, None, None, None, &return_url(&uri))?;
     let title = cfg.table_label(&table);
     let body = html! { h1 { (title) } (error_banner(&q)) (content) };
     Ok(layout(&st.cfg, &viewer, Some(cfg), None, title, body))
 }
 
 /// Flat table of rows.
+#[allow(clippy::too_many_arguments)]
 fn list_view(
     cfg: &App,
     conn: &Connection,
+    view: Option<&str>,
     table: &str,
     columns: Option<&[String]>,
-    sort: Option<(&str, bool)>,
+    opts: Option<&RowOptions>,
+    group: Option<&str>,
     here: &str,
 ) -> Result<Markup, AppError> {
-    let rows = db::fetch(conn, cfg, table, Filter::All, sort)?;
+    let default = RowOptions::default();
+    let opts = opts.unwrap_or(&default);
+    let rows = db::fetch_where(conn, cfg, table, Filter::All, &opts.conditions()?, opts.sort())?;
+    let base = match view {
+        Some(v) => format!("{}/v/{v}", cfg.base),
+        None => format!("{}/t/{table}", cfg.base),
+    };
+    let grouped = Grouped::new(cfg, conn, table, opts.group.as_deref(), &rows, group)?;
+    let bar = grouped.bar(&|g| view_url(&base, g, None));
+    let rows = grouped.rows;
     let form = create_form(cfg, conn, table, &vec![], here)?;
     let title = html! { (cfg.table_label(table)) };
-    table_card(cfg, conn, table, Some(title), &rows, columns, None, sort, form)
+    Ok(html! {
+        (bar)
+        (table_card(cfg, conn, table, Some(title), &rows, columns, None, opts.sort(), form)?)
+    })
+}
+
+/// `base?g=…&sel=…`
+fn view_url(base: &str, group: Option<&str>, sel: Option<i64>) -> String {
+    let mut q = vec![];
+    if let Some(g) = group {
+        q.push(format!("g={}", urlencoding::encode(g)));
+    }
+    if let Some(id) = sel {
+        q.push(format!("sel={id}"));
+    }
+    if q.is_empty() { base.to_string() } else { format!("{base}?{}", q.join("&")) }
+}
+
+/// Group key of rows without a value.
+const NULL_GROUP: &str = "__null__";
+
+/// Rows of a view split by the value of its `group` field.
+struct Grouped {
+    /// (key, label, row count), in display order.
+    groups: Vec<(String, Markup, usize)>,
+    /// Selected group (None = all rows).
+    selected: Option<String>,
+    total: usize,
+    /// Rows of the selected group.
+    rows: Vec<Row>,
+}
+
+impl Grouped {
+    fn new(
+        cfg: &App,
+        conn: &Connection,
+        table: &str,
+        field: Option<&str>,
+        rows: &[Row],
+        selected: Option<&str>,
+    ) -> Result<Self, AppError> {
+        use rusqlite::types::Value;
+        let t = &cfg.tables[table];
+        let Some(idx) = field.and_then(|f| t.fields.get_index_of(f)) else {
+            return Ok(Grouped { groups: vec![], selected: None, total: rows.len(), rows: rows.to_vec() });
+        };
+        let key = |r: &Row| match &r.values[idx] {
+            Value::Null => NULL_GROUP.to_string(),
+            v => db::show(v),
+        };
+        let f = t.fields[idx].field();
+        let rels = db::relation_labels(conn, cfg, table)?;
+        // One sample row per key, to render its label like any value.
+        let mut firsts: Vec<(String, &Row, usize)> = vec![];
+        for r in rows {
+            let k = key(r);
+            match firsts.iter_mut().find(|(fk, _, _)| *fk == k) {
+                Some(entry) => entry.2 += 1,
+                None => firsts.push((k, r, 1)),
+            }
+        }
+        // Enum values in their configured order; numbers numerically; empty last.
+        let rank = |k: &str, r: &Row| -> (u8, f64, String) {
+            if k == NULL_GROUP {
+                return (2, 0.0, String::new());
+            }
+            if f.kind == FieldType::Enum {
+                let pos = f.options().iter().position(|o| o.value == k).unwrap_or(usize::MAX);
+                return (0, pos as f64, String::new());
+            }
+            match &r.values[idx] {
+                Value::Integer(i) => (0, *i as f64, String::new()),
+                Value::Real(x) => (0, *x, String::new()),
+                _ => (1, 0.0, k.to_lowercase()),
+            }
+        };
+        firsts.sort_by(|(ka, ra, _), (kb, rb, _)| {
+            rank(ka, ra).partial_cmp(&rank(kb, rb)).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let groups = firsts
+            .iter()
+            .map(|(k, r, n)| {
+                let label = if k == NULL_GROUP {
+                    html! { span.muted { "None" } }
+                } else {
+                    value(cfg, table, r, idx, &rels, false)
+                };
+                (k.clone(), label, *n)
+            })
+            .collect::<Vec<_>>();
+        let selected = selected.filter(|g| groups.iter().any(|(k, _, _)| k == g)).map(String::from);
+        let filtered = match &selected {
+            Some(g) => rows.iter().filter(|r| key(r) == *g).cloned().collect(),
+            None => rows.to_vec(),
+        };
+        Ok(Grouped { groups, selected, total: rows.len(), rows: filtered })
+    }
+
+    /// Tabs (up to 7 groups) or a drop-down, with an "All" entry and row counts.
+    fn bar(&self, url: &dyn Fn(Option<&str>) -> String) -> Markup {
+        if self.groups.is_empty() {
+            return html! {};
+        }
+        let sel = self.selected.as_deref();
+        if self.groups.len() < 8 {
+            return html! {
+                nav.group-tabs {
+                    a.tab.active[sel.is_none()] href=(url(None)) { "All" span.pill { (self.total) } }
+                    @for (k, label, n) in &self.groups {
+                        a.tab.active[sel == Some(k.as_str())] href=(url(Some(k))) { (label) span.pill { (n) } }
+                    }
+                }
+            };
+        }
+        // `label` holds markup (badges, links): option text uses plain values.
+        let base = url(None);
+        html! {
+            form.group-select method="get" action=(base) {
+                select name="g" onchange="this.form.submit()" aria-label="Group" {
+                    option value="" selected[sel.is_none()] { "All (" (self.total) ")" }
+                    @for (k, label, n) in &self.groups {
+                        option value=(k) selected[sel == Some(k.as_str())] {
+                            (plain_text(label)) " (" (n) ")"
+                        }
+                    }
+                }
+                noscript { button type="submit" { "Show" } }
+            }
+        }
+    }
+}
+
+/// Text content of rendered markup (for `<option>` labels).
+fn plain_text(m: &Markup) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in m.0.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'")
 }
 
 /// Step at depth `i` of a path, following the recursion of the last step past its end.
@@ -1345,19 +1516,22 @@ fn split_view(
     view: &str,
     table: &str,
     fields: &[String],
+    opts: &RowOptions,
+    group: Option<&str>,
     sel: Option<&str>,
     error: Option<&str>,
 ) -> Result<Markup, AppError> {
-    let rows = db::fetch(conn, cfg, table, Filter::All, None)?;
+    let all = db::fetch_where(conn, cfg, table, Filter::All, &opts.conditions()?, opts.sort())?;
+    let base_url = format!("{}/v/{view}", cfg.base);
+    let grouped = Grouped::new(cfg, conn, table, opts.group.as_deref(), &all, group)?;
+    let bar = grouped.bar(&|g| view_url(&base_url, g, None));
+    let g = grouped.selected.clone();
+    let rows = grouped.rows;
     let selected = sel
         .and_then(|s| s.parse::<i64>().ok())
         .filter(|id| rows.iter().any(|r| r.id == *id))
         .or_else(|| rows.first().map(|r| r.id));
-    let base_url = format!("{}/v/{view}", cfg.base);
-    let here = match selected {
-        Some(id) => format!("{base_url}?sel={id}"),
-        None => base_url.clone(),
-    };
+    let here = view_url(&base_url, g.as_deref(), selected);
     let list = item_column(cfg, conn, ItemColumn {
         key: format!("{}:{view}:{table}", cfg.name),
         title: cfg.table_label(table).to_string(),
@@ -1365,7 +1539,7 @@ fn split_view(
         table,
         rows: &rows,
         selected,
-        href: &|r: &Row| format!("{base_url}?sel={}", r.id),
+        href: &|r: &Row| view_url(&base_url, g.as_deref(), Some(r.id)),
         chevron: false,
         counts: HashMap::new(),
         open_button: false,
@@ -1377,6 +1551,7 @@ fn split_view(
         None => html! { div.empty { "Nothing selected." } },
     };
     Ok(html! {
+        (bar)
         div.split-view {
             div.split-list { (list) }
             section.split-pane { (detail) }
