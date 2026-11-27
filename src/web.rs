@@ -302,6 +302,43 @@ button { background:var(--accent); border-color:var(--accent); color:#fff; curso
 .crumbs { margin-bottom:.6rem; color:var(--muted); }
 .cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:.8rem; }
 .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:.8rem; }
+/* table cards */
+.tcard { background:var(--card); border:1px solid var(--line); border-radius:12px; margin:0 0 1.6rem;
+         box-shadow:0 1px 2px rgba(0,0,0,.04), 0 4px 14px rgba(0,0,0,.04); overflow:hidden; }
+.tcard-head { display:flex; justify-content:space-between; align-items:center; gap:1rem; flex-wrap:wrap;
+              padding:.75rem 1rem; border-bottom:1px solid var(--line); }
+.tcard-title { font-weight:650; font-size:1rem; display:flex; align-items:center; }
+.tcard-title .pill { margin-left:.5rem; }
+.tcard-title a.tlink { color:var(--fg); }
+.tcard-title .via { font-weight:400; font-size:.85rem; color:var(--muted); font-style:italic; margin-left:.3rem; }
+input.tfilter { width:min(240px, 100%); padding:.35rem .65rem; font-size:.88rem; border-radius:8px; }
+.tscroll { overflow-x:auto; }
+table.grid { width:100%; border-collapse:separate; border-spacing:0; font-size:.92rem; }
+table.grid th { text-align:left; font-size:.72rem; font-weight:650; text-transform:uppercase; letter-spacing:.05em;
+                color:var(--muted); padding:.6rem 1rem; border-bottom:1px solid var(--line); white-space:nowrap;
+                cursor:pointer; user-select:none; background:var(--card); }
+table.grid th:hover { color:var(--fg); }
+table.grid th[aria-sort]::after { content:" ↑"; color:var(--accent); }
+table.grid th[aria-sort=descending]::after { content:" ↓"; }
+table.grid td { padding:.6rem 1rem; border-bottom:1px solid var(--line); vertical-align:middle; }
+table.grid tbody tr:last-child td { border-bottom:0; }
+table.grid tbody tr { cursor:pointer; transition:background .1s; }
+table.grid tbody tr:hover td { background:var(--bg); }
+table.grid .num { text-align:right; font-variant-numeric:tabular-nums; }
+table.grid td.first a { color:var(--fg); font-weight:600; }
+table.grid tbody tr:hover td.first a { color:var(--accent); }
+.tempty { padding:1.6rem 1rem; text-align:center; color:var(--muted); font-style:italic; }
+.tcard-foot { border-top:1px solid var(--line); padding:.15rem .3rem; }
+/* record fields */
+.record-head { display:flex; align-items:center; gap:.8rem; flex-wrap:wrap; margin-bottom:.4rem; }
+.record-head h1 { margin:0; }
+dl.record { display:grid; grid-template-columns:repeat(auto-fill, minmax(210px, 1fr)); gap:1.2rem 2rem;
+            margin:1.4rem 0 2.2rem; }
+dl.record > div { border-left:2px solid var(--line); padding:.1rem 0 .1rem .85rem; min-width:0; }
+dl.record dt { font-size:.72rem; font-weight:650; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
+dl.record dd { margin:.25rem 0 0; font-size:1.02rem; overflow-wrap:anywhere; }
+dl.record dd.none { color:var(--muted); }
+.col dl.record { grid-template-columns:1fr; gap:.9rem; margin:0; padding:.9rem 1rem; }
 "#;
 
 const ICON_SLIDERS: &str = r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>"#;
@@ -328,6 +365,35 @@ document.querySelectorAll('.col[data-key]').forEach(col => {
   if (filter) filter.addEventListener('input', () => {
     const q = filter.value.trim().toLowerCase();
     col.querySelectorAll('li.item').forEach(li => { li.hidden = q !== '' && !li.textContent.toLowerCase().includes(q); });
+  });
+});
+document.querySelectorAll('.tcard').forEach(card => {
+  const tbody = card.querySelector('tbody');
+  if (!tbody) return;
+  const rows = () => [...tbody.querySelectorAll('tr[data-href]')];
+  card.querySelectorAll('th[data-col]').forEach(th => th.addEventListener('click', () => {
+    const idx = [...th.parentNode.children].indexOf(th);
+    const dir = th.getAttribute('aria-sort') === 'ascending' ? -1 : 1;
+    card.querySelectorAll('th').forEach(h => h.removeAttribute('aria-sort'));
+    th.setAttribute('aria-sort', dir === 1 ? 'ascending' : 'descending');
+    const key = tr => (tr.children[idx] ? tr.children[idx].textContent : '').trim();
+    rows().sort((a, b) => {
+      const x = key(a), y = key(b);
+      if (!x || !y) return x ? -1 : (y ? 1 : 0); // empty cells last
+      const nx = Number(x), ny = Number(y);
+      const c = !isNaN(nx) && !isNaN(ny) ? nx - ny : x.localeCompare(y, undefined, { numeric: true });
+      return c * dir;
+    }).forEach(tr => tbody.appendChild(tr));
+  }));
+  tbody.addEventListener('click', e => {
+    if (e.target.closest('a, button, input, select')) return;
+    const tr = e.target.closest('tr[data-href]');
+    if (tr) location.href = tr.dataset.href;
+  });
+  const filter = card.querySelector('input.tfilter');
+  if (filter) filter.addEventListener('input', () => {
+    const q = filter.value.trim().toLowerCase();
+    rows().forEach(tr => { tr.hidden = q !== '' && !tr.textContent.toLowerCase().includes(q); });
   });
 });
 "#;
@@ -564,17 +630,134 @@ fn cell(cfg: &App, table: &str, row: &Row, i: usize, rels: &RelLabels) -> Markup
     value(cfg, table, row, i, rels, true)
 }
 
-fn fields_table(cfg: &App, conn: &Connection, table: &str, row: &Row) -> Result<Markup, AppError> {
+/// Fields of one record as a grid of label / value pairs (no table, no background).
+fn record_fields(cfg: &App, conn: &Connection, table: &str, row: &Row) -> Result<Markup, AppError> {
     let t = &cfg.tables[table];
     let rels = db::relation_labels(conn, cfg, table)?;
+    let parent = match (&t.parent, row.parent_id) {
+        (Some(pt), Some(pid)) => db::get(conn, cfg, pt, pid)?.map(|p| (pt, pid, db::label(&cfg.tables[pt], &p))),
+        _ => None,
+    };
     Ok(html! {
-        table.data {
+        dl.record {
+            @if let Some((pt, pid, plabel)) = &parent {
+                div { dt { (cfg.table_label(pt)) } dd { a href={ (cfg.base) "/t/" (pt) "/" (pid) } { (plabel) } } }
+            }
             @for (i, (name, def)) in t.fields.iter().enumerate() {
-                tr {
-                    th { (def.field().label.unwrap_or_else(|| name.clone())) }
-                    td { (cell(cfg, table, row, i, &rels)) }
+                div {
+                    dt { (def.field().label.unwrap_or_else(|| name.clone())) }
+                    @if row.values[i] == rusqlite::types::Value::Null {
+                        dd.none { "—" }
+                    } @else {
+                        dd { (cell(cfg, table, row, i, &rels)) }
+                    }
                 }
             }
+        }
+    })
+}
+
+/// Fields that make up the row label (`display: "{name}"`, or the first field
+/// without `display`): redundant next to the label column.
+fn label_fields(t: &crate::config::Table) -> Vec<&str> {
+    match &t.display {
+        None => t.fields.keys().next().map(|k| vec![k.as_str()]).unwrap_or_default(),
+        Some(d) => match d.strip_prefix('{').and_then(|r| r.strip_suffix('}')) {
+            Some(f) if !f.contains(['{', '}']) => vec![f],
+            _ => vec![],
+        },
+    }
+}
+
+/// Rows of a table in a card: title, row count and filter in the header,
+/// sortable columns, clickable rows and the create form in the footer.
+/// `hide` is the link column not to show (the record the rows belong to).
+#[allow(clippy::too_many_arguments)]
+fn table_card(
+    cfg: &App,
+    conn: &Connection,
+    table: &str,
+    title: Option<Markup>,
+    rows: &[Row],
+    columns: Option<&[String]>,
+    hide: Option<&str>,
+    sort: Option<(&str, bool)>,
+    form: Markup,
+) -> Result<Markup, AppError> {
+    let t = &cfg.tables[table];
+    let rels = db::relation_labels(conn, cfg, table)?;
+    let skip = label_fields(t);
+    let field_name = |i: usize| t.fields.get_index(i).unwrap().0.as_str();
+    let candidates: Vec<usize> = match columns {
+        Some(cols) => cols.iter().filter_map(|c| t.fields.get_index_of(c)).collect(),
+        None => (0..t.fields.len()).collect(),
+    };
+    // The label column already shows the label fields.
+    let shown: Vec<usize> = candidates
+        .into_iter()
+        .filter(|i| Some(field_name(*i)) != hide && !skip.contains(&field_name(*i)))
+        .collect();
+    let parent_col = t.parent.as_ref().filter(|_| hide != Some("parent_id"));
+    let parents: HashMap<i64, String> = match parent_col {
+        Some(p) => db::fetch(conn, cfg, p, Filter::All, None)?
+            .iter()
+            .map(|r| (r.id, db::label(&cfg.tables[p], r)))
+            .collect(),
+        None => HashMap::new(),
+    };
+    let label_head = match skip.as_slice() {
+        [f] => t.fields[*f].field().label.unwrap_or_else(|| f.to_string()),
+        _ => "Name".to_string(),
+    };
+    let sorted = |name: &str| match sort {
+        Some((s, desc)) if s == name => Some(if desc { "descending" } else { "ascending" }),
+        _ => None,
+    };
+    let is_num = |i: usize| t.fields[i].field().kind == FieldType::Number;
+    Ok(html! {
+        div.tcard {
+            div.tcard-head {
+                div.tcard-title {
+                    @if let Some(title) = title { (title) }
+                    span.pill { (rows.len()) }
+                }
+                @if rows.len() > 5 {
+                    input.tfilter type="search" placeholder="Filter…" aria-label="Filter rows";
+                }
+            }
+            @if rows.is_empty() {
+                div.tempty { "No " (cfg.table_label(table).to_lowercase()) " yet." }
+            } @else {
+                div.tscroll {
+                    table.grid {
+                        thead { tr {
+                            th data-col aria-sort=[sorted(skip.first().copied().unwrap_or(""))] { (label_head) }
+                            @if let Some(p) = parent_col { th data-col { (cfg.table_label(p)) } }
+                            @for i in &shown {
+                                @let (name, def) = t.fields.get_index(*i).unwrap();
+                                th.num[is_num(*i)] data-col aria-sort=[sorted(name)] {
+                                    (def.field().label.unwrap_or_else(|| name.clone()))
+                                }
+                            }
+                        } }
+                        tbody {
+                            @for r in rows {
+                                @let href = format!("{}/t/{table}/{}", cfg.base, r.id);
+                                tr data-href=(href) {
+                                    td.first { a href=(href) { (db::label(t, r)) } }
+                                    @if let Some(ptable) = parent_col {
+                                        td { @if let Some((pid, plabel)) = r.parent_id.and_then(|p| parents.get(&p).map(|l| (p, l))) {
+                                            a href={ (cfg.base) "/t/" (ptable) "/" (pid) } { (plabel) }
+                                        } }
+                                    }
+                                    @for i in &shown { td.num[is_num(*i)] { (cell(cfg, table, r, *i, &rels)) } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            div.tcard-foot { (form) }
         }
     })
 }
@@ -708,52 +891,10 @@ fn list_view(
     sort: Option<(&str, bool)>,
     here: &str,
 ) -> Result<Markup, AppError> {
-    let t = &cfg.tables[table];
     let rows = db::fetch(conn, cfg, table, Filter::All, sort)?;
-    let rels = db::relation_labels(conn, cfg, table)?;
-    let shown: Vec<(usize, &str)> = match columns {
-        Some(cols) => cols
-            .iter()
-            .filter_map(|c| t.fields.get_index_of(c).map(|i| (i, c.as_str())))
-            .collect(),
-        None => t.fields.keys().enumerate().map(|(i, k)| (i, k.as_str())).collect(),
-    };
-    // Parent labels, resolved once.
-    let parents: HashMap<i64, String> = match &t.parent {
-        Some(p) => db::fetch(conn, cfg, p, Filter::All, None)?
-            .iter()
-            .map(|r| (r.id, db::label(&cfg.tables[p], r)))
-            .collect(),
-        None => HashMap::new(),
-    };
-    Ok(html! {
-        table.data {
-            thead { tr {
-                th { "" }
-                @if let Some(p) = &t.parent { th { (cfg.table_label(p)) } }
-                @for (i, c) in &shown {
-                    th { (t.fields[*i].field().label.unwrap_or_else(|| c.to_string())) }
-                }
-            } }
-            tbody {
-                @for r in &rows {
-                    tr {
-                        td { a href={ (cfg.base) "/t/" (table) "/" (r.id) } { "#" (r.id) } }
-                        @if let Some(ptable) = &t.parent {
-                            td { @if let Some((pid, plabel)) = r.parent_id.and_then(|p| parents.get(&p).map(|l| (p, l))) {
-                                a href={ (cfg.base) "/t/" (ptable) "/" (pid) } { (plabel) }
-                            } }
-                        }
-                        @for (i, _) in &shown { td { (cell(cfg, table, r, *i, &rels)) } }
-                    }
-                }
-                @if rows.is_empty() {
-                    tr { td.muted colspan=(shown.len() + 2) { "No rows yet." } }
-                }
-            }
-        }
-        (create_form(cfg, conn, table, &vec![], here)?)
-    })
+    let form = create_form(cfg, conn, table, &vec![], here)?;
+    let title = html! { (cfg.table_label(table)) };
+    table_card(cfg, conn, table, Some(title), &rows, columns, None, sort, form)
 }
 
 /// Step at depth `i` of a path, following the recursion of the last step past its end.
@@ -914,7 +1055,7 @@ fn columns_view(
                     span.col-title { (cfg.table_label(table)) }
                     div.detail-title { (db::label(&cfg.tables[table], row)) }
                 } }
-                (fields_table(cfg, conn, table, row)?)
+                (record_fields(cfg, conn, table, row)?)
                 div.detail-foot { a href={ (cfg.base) "/t/" (table) "/" (row.id) } { "Open record →" } }
             }
         }),
@@ -1028,21 +1169,14 @@ async fn record_page(
     }
     let mut sections = vec![];
     for (child, col, via) in links {
-        let ct = &cfg.tables[child];
         let kids = db::fetch(&conn, cfg, child, Filter::Link(col, Some(id)), None)?;
         let fixed = vec![(col.to_string(), Some(id))];
-        sections.push(html! {
-            h2 {
-                (cfg.table_label(child)) " "
-                @if let Some(v) = &via { span.via { "via " (v) " " } }
-                span.muted { "(" (kids.len()) ")" }
-            }
-            @if kids.is_empty() { p.muted { "None." } }
-            ul {
-                @for k in &kids { li { a href={ (cfg.base) "/t/" (child) "/" (k.id) } { (db::label(ct, k)) } } }
-            }
-            (create_form(cfg, &conn, child, &fixed, &here)?)
-        });
+        let title = html! {
+            a.tlink href={ (cfg.base) "/t/" (child) } { (cfg.table_label(child)) }
+            @if let Some(v) = &via { span.via { " via " (v) } }
+        };
+        let form = create_form(cfg, &conn, child, &fixed, &here)?;
+        sections.push(table_card(cfg, &conn, child, Some(title), &kids, None, Some(col), None, form)?);
     }
 
     let label = db::label(&cfg.tables[&table], &row);
@@ -1051,9 +1185,12 @@ async fn record_page(
             a href={ (cfg.base) "/t/" (table) } { (cfg.table_label(&table)) }
             @for (t, pid, l) in &crumbs { " › " a href={ (cfg.base) "/t/" (t) "/" (pid) } { (l) } }
         }
-        h1 { (label) }
+        div.record-head {
+            h1 { (label) }
+            span.pill { (cfg.table_label(&table)) " #" (row.id) }
+        }
         (error_banner(&q))
-        (fields_table(cfg, &conn, &table, &row)?)
+        (record_fields(cfg, &conn, &table, &row)?)
         @for s in sections { (s) }
     };
     Ok(layout(&st.cfg, &viewer, Some(cfg), None, &label, body))
