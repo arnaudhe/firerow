@@ -621,7 +621,7 @@ fn create_form(
         (Some(_), Some(v)) => html! { input type="hidden" name="_parent" value=(hidden_value(v)); },
         (Some(ptable), None) => html! {
             label {
-                (cfg.table_label(ptable))
+                (cfg.parent_label(table))
                 (row_select(cfg, conn, "_parent", ptable, !t.is_recursive(table), "— none —")?)
             }
         },
@@ -753,7 +753,7 @@ fn record_fields(cfg: &App, conn: &Connection, table: &str, row: &Row) -> Result
     Ok(html! {
         dl.record {
             @if let Some((pt, pid, plabel)) = &parent {
-                div { dt { (cfg.table_label(pt)) } dd { a href={ (cfg.base) "/t/" (pt) "/" (pid) } { (plabel) } } }
+                div { dt { (cfg.parent_label(table)) } dd { a href={ (cfg.base) "/t/" (pt) "/" (pid) } { (plabel) } } }
             }
             @for (i, (name, def)) in t.fields.iter().enumerate() {
                 div {
@@ -844,7 +844,7 @@ fn table_card(
                     table.grid {
                         thead { tr {
                             th data-col aria-sort=[sorted(skip.first().copied().unwrap_or(""))] { (label_head) }
-                            @if let Some(p) = parent_col { th data-col { (cfg.table_label(p)) } }
+                            @if parent_col.is_some() { th data-col { (cfg.parent_label(table)) } }
                             @for i in &shown {
                                 @let (name, def) = t.fields.get_index(*i).unwrap();
                                 th.num[is_num(*i)] data-col aria-sort=[sorted(name)] {
@@ -1033,13 +1033,13 @@ fn under(step: &Step, id: i64) -> (Filter<'_>, Fixed) {
     (Filter::Link(col, Some(id)), vec![(col.to_string(), Some(id))])
 }
 
-/// "via year" note when a step follows a relation field rather than the parent.
-fn via(cfg: &App, step: &Step) -> Option<String> {
+/// Name of the rows of a step: the table label for the first step, else the
+/// name of the link it follows (children / reverse relation name), with a
+/// "via <field>" note for relations without a name.
+fn step_label(cfg: &App, step: &Step) -> (String, Option<String>) {
     match step.link.as_deref() {
-        None | Some("parent_id") => None,
-        Some(f) => Some(
-            cfg.tables[&step.table].fields[f].field().label.unwrap_or_else(|| f.to_string()),
-        ),
+        None => (cfg.table_label(&step.table).to_string(), None),
+        Some(col) => cfg.link_label(&step.table, col),
     }
 }
 
@@ -1112,9 +1112,10 @@ fn columns_view(
             div.col data-key={ (cfg.name) ":" (view) ":" (table) } {
                 div.col-head {
                     div {
-                        span.col-title { (cfg.table_label(table)) }
+                        @let (title, via) = step_label(cfg, &c.step);
+                        span.col-title { (title) }
                         span.pill { (c.rows.len()) }
-                        @if let Some(v) = via(cfg, &c.step) { div.col-via { "via " (v) } }
+                        @if let Some(v) = via { div.col-via { "via " (v) } }
                     }
                     details.fieldmenu {
                         summary title="Fields to show" { (PreEscaped(ICON_SLIDERS)) }
@@ -1229,8 +1230,9 @@ fn tree_level(
         items.push(html! {
             li {
                 a href={ (cfg.base) "/t/" (step.table) "/" (r.id) } { (db::label(t, r)) }
-                span.kind { (cfg.table_label(&step.table)) }
-                @if let Some(v) = via(cfg, step) { span.via { "via " (v) } }
+                @let (kind, via) = step_label(cfg, step);
+                span.kind { (kind) }
+                @if let Some(v) = via { span.via { "via " (v) } }
                 @for fi in &shown {
                     @if r.values[*fi] != rusqlite::types::Value::Null {
                         span.tmeta { (value(cfg, &step.table, r, *fi, &rels, true)) }
@@ -1277,19 +1279,16 @@ async fn record_page(
     }
     crumbs.reverse();
 
-    // (table, link column, "via" label)
-    let mut links: Vec<(&str, &str, Option<String>)> =
-        cfg.children_of(&table).map(|c| (c, "parent_id", None)).collect();
-    for (t, f) in cfg.relations_to(&table) {
-        let label = cfg.tables[t].fields[f].field().label.unwrap_or_else(|| f.to_string());
-        links.push((t, f, Some(label)));
-    }
+    // (table, link column): children, then rows pointing here through a relation.
+    let mut links: Vec<(&str, &str)> = cfg.children_of(&table).map(|c| (c, "parent_id")).collect();
+    links.extend(cfg.relations_to(&table));
     let mut sections = vec![];
-    for (child, col, via) in links {
+    for (child, col) in links {
+        let (name, via) = cfg.link_label(child, col);
         let kids = db::fetch(&conn, cfg, child, Filter::Link(col, Some(id)), None)?;
         let fixed = vec![(col.to_string(), Some(id))];
         let title = html! {
-            a.tlink href={ (cfg.base) "/t/" (child) } { (cfg.table_label(child)) }
+            a.tlink href={ (cfg.base) "/t/" (child) } { (name) }
             @if let Some(v) = &via { span.via { " via " (v) } }
         };
         let form = create_form(cfg, &conn, child, &fixed, &here)?;

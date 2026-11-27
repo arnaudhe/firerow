@@ -64,7 +64,10 @@ apps:
     users: [admin]
     tables:
       person:
-        parent: person               # table récursive (personne / enfant)
+        parent:                      # table récursive (personne / enfant)
+          table: person
+          label: Parent              # nom du lien, vu depuis une personne
+          children: Enfants          # nom de la liste, vue depuis le parent
         fields: { name: string, birth: date }
     views:
       tree: { type: tree, path: [person], max_depth: 20 }
@@ -143,13 +146,31 @@ possibles sont `blue`, `green`, `orange`, `purple`, `red`, `teal`, `pink`,
 automatiquement. La saisie se fait par liste déroulante, la valeur est stockée
 en texte (`value`), validée, et affichée comme un badge coloré (`label`).
 
+### Noms des liens parent / enfants
+
+`parent` s'écrit `parent: site` ou, pour nommer le lien dans les deux sens :
+
+```yaml
+parent: { table: person, label: Parent, children: Enfants }
+```
+
+`label` nomme le parent vu depuis une ligne (champ de la fiche, colonne de
+table, formulaire) ; `children` nomme la liste des lignes sous un parent (table
+de la fiche, titre de colonne, arbre). Par défaut, ce sont les libellés des
+tables.
+
 ### Relations
 
 Un champ `relation` est une clé étrangère vers une ligne d'une autre table (ou
 de la même). Il est stocké en `INTEGER REFERENCES cible(id) ON DELETE SET NULL`,
 saisi via une liste déroulante, et affiché comme un lien vers la ligne cible.
 Contrairement à `parent` (un seul par table, définit la hiérarchie), une table
-peut avoir autant de relations que voulu.
+peut avoir autant de relations que voulu. `reverse` nomme la liste des lignes
+qui pointent vers une fiche via cette relation (par défaut « Events via year ») :
+
+```yaml
+year: { type: relation, table: year, reverse: Événements de l'année }
+```
 
 La fiche d'une ligne affiche toutes les lignes qui y sont liées : ses enfants
 (via `parent`) et les lignes des autres tables qui la référencent (via chaque

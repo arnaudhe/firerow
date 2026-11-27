@@ -42,11 +42,11 @@ apps:
 
       event:
         label: Events
-        parent: site                # an event belongs to a site...
+        parent: { table: site, label: Venue }   # an event belongs to a site...
         display: "{title}"
         fields:
           title: { type: string, required: true }
-          year: { type: relation, table: year, required: true }   # ...and is linked to a year
+          year: { type: relation, table: year, required: true, reverse: Events of the year }   # ...and is linked to a year
           status:
             type: enum
             required: true
@@ -66,7 +66,7 @@ apps:
 
       user:
         label: Users
-        parent: role
+        parent: { table: role, label: Role, children: Members }
         display: "{first_name} {last_name}"
         fields:
           first_name: string
@@ -121,7 +121,10 @@ apps:
     tables:
       person:
         label: People
-        parent: person            # recursive: person / child
+        parent:                   # recursive: person / child
+          table: person
+          label: Parent           # name of the link, seen from a person
+          children: Children      # name of the list, seen from the parent
         display: "{name}"
         fields:
           name: { type: string, required: true }

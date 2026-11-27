@@ -82,14 +82,44 @@ pub struct Table {
     pub label: Option<String>,
     /// Parent table: each row of this table belongs to one row of the parent.
     /// A table may be its own parent (e.g. person / child).
+    #[serde(rename = "parent")]
+    parent_def: Option<ParentDef>,
+    /// Parent table name (from `parent`, filled at load).
+    #[serde(skip)]
     pub parent: Option<String>,
+    /// Name of the parent link, seen from a row (e.g. "Parent").
+    #[serde(skip)]
+    pub parent_label: Option<String>,
+    /// Name of the rows of this table under a parent row (e.g. "Children").
+    #[serde(skip)]
+    pub children_label: Option<String>,
     /// Template used to display a row, e.g. "{first_name} {last_name}".
     /// Defaults to the first field.
     pub display: Option<String>,
     pub fields: IndexMap<String, FieldDef>,
 }
 
+/// `parent: person` or `parent: { table: person, label: Parent, children: Children }`.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum ParentDef {
+    Table(String),
+    Full {
+        table: String,
+        label: Option<String>,
+        children: Option<String>,
+    },
+}
+
 impl Table {
+    fn resolve_parent(&mut self) {
+        (self.parent, self.parent_label, self.children_label) = match self.parent_def.take() {
+            None => (None, None, None),
+            Some(ParentDef::Table(t)) => (Some(t), None, None),
+            Some(ParentDef::Full { table, label, children }) => (Some(table), label, children),
+        };
+    }
+
     pub fn is_recursive(&self, name: &str) -> bool {
         self.parent.as_deref() == Some(name)
     }
@@ -113,6 +143,9 @@ pub struct Field {
     pub required: bool,
     /// Target table of a `relation` field.
     pub table: Option<String>,
+    /// Name of the rows pointing to a record through this relation, shown on
+    /// that record (defaults to "<table> via <field>").
+    pub reverse: Option<String>,
     /// Allowed values of an `enum` field.
     pub values: Option<Vec<EnumValue>>,
 }
@@ -169,7 +202,7 @@ impl FieldDef {
     pub fn field(&self) -> Field {
         match self {
             FieldDef::Short(kind) => {
-                Field { kind: *kind, label: None, required: false, table: None, values: None }
+                Field { kind: *kind, label: None, required: false, table: None, reverse: None, values: None }
             }
             FieldDef::Full(f) => f.clone(),
         }
@@ -302,6 +335,9 @@ impl Config {
             check_ident("app", name)?;
             app.name = name.clone();
             app.base = format!("/a/{name}");
+            for t in app.tables.values_mut() {
+                t.resolve_parent();
+            }
             app.validate().with_context(|| format!("app '{name}'"))?;
             for u in app.users.iter().flatten() {
                 if !cfg.users.contains_key(u) {
@@ -370,6 +406,9 @@ impl App {
                         bail!("table '{name}': field '{field}' refers to unknown table '{t}'")
                     }
                     (FieldType::Relation, _) => {}
+                    (_, None) if f.reverse.is_some() => {
+                        bail!("table '{name}': field '{field}': 'reverse' is only for relation fields")
+                    }
                     (_, Some(_)) => {
                         bail!("table '{name}': field '{field}': 'table' is only for relation fields")
                     }
@@ -491,6 +530,32 @@ impl App {
             return last.link.clone();
         }
         self.tables[&last.table].is_recursive(&last.table).then(|| "parent_id".to_string())
+    }
+
+    /// Name of the parent of `table` rows (`parent.label`, or the parent table label).
+    pub fn parent_label<'a>(&'a self, table: &'a str) -> &'a str {
+        let t = &self.tables[table];
+        match (&t.parent_label, &t.parent) {
+            (Some(l), _) => l,
+            (None, Some(p)) => self.table_label(p),
+            (None, None) => "",
+        }
+    }
+
+    /// Name of the rows of `table` linked to a record through `col`
+    /// (`parent_id` or a relation field), seen from that record:
+    /// `(title, Some(via))` when no explicit name is configured for a relation.
+    pub fn link_label(&self, table: &str, col: &str) -> (String, Option<String>) {
+        let t = &self.tables[table];
+        if col == "parent_id" {
+            let l = t.children_label.as_deref().unwrap_or(self.table_label(table));
+            return (l.to_string(), None);
+        }
+        let f = t.fields[col].field();
+        match f.reverse {
+            Some(r) => (r, None),
+            None => (self.table_label(table).to_string(), Some(f.label.unwrap_or_else(|| col.to_string()))),
+        }
     }
 
     pub fn table_label<'a>(&'a self, name: &'a str) -> &'a str {
