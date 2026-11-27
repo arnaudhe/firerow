@@ -294,6 +294,11 @@ pub fn fetch_where(
     Ok(rows)
 }
 
+/// Number of rows of a table.
+pub fn count(conn: &Connection, cfg: &App, table: &str) -> Result<i64> {
+    Ok(conn.query_row(&format!("SELECT COUNT(*) FROM \"{}\"", cfg.sql(table)), [], |r| r.get(0))?)
+}
+
 pub fn get(conn: &Connection, cfg: &App, table: &str, id: i64) -> Result<Option<Row>> {
     Ok(fetch(conn, cfg, table, Filter::Id(id), None)?.into_iter().next())
 }

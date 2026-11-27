@@ -460,6 +460,45 @@ button.unlink { background:none; border:0; color:var(--muted); padding:.3rem; bo
 table.grid tbody tr:hover button.unlink, button.unlink:focus-visible { opacity:1; }
 button.unlink:hover { color:var(--err); background:color-mix(in srgb, var(--err) 10%, var(--card)); }
 @media (hover: none) { button.unlink { opacity:.7; } }
+/* overview */
+.ov-hero { padding:.4rem 0 1.4rem; border-bottom:1px solid var(--line); margin-bottom:1.6rem; }
+.ov-eyebrow { font-size:.75rem; font-weight:650; text-transform:uppercase; letter-spacing:.06em; color:var(--accent); }
+.ov-hero h1 { font-size:1.9rem; margin:.15rem 0 .3rem; letter-spacing:-.01em; }
+.ov-desc { margin:0 0 .6rem; color:var(--muted); max-width:60ch; font-size:1.02rem; }
+.ov-stats { display:flex; gap:2.2rem; flex-wrap:wrap; margin-top:1rem; }
+.ov-stat strong { display:block; font-size:1.6rem; font-weight:700; line-height:1.1; font-variant-numeric:tabular-nums; }
+.ov-stat span { font-size:.8rem; color:var(--muted); text-transform:uppercase; letter-spacing:.05em; }
+h2.ov-h { font-size:.8rem; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:1.6rem 0 .7rem; }
+.ov-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(280px, 1fr)); gap:.9rem; }
+a.ov-view, a.ov-table, a.ov-app { display:flex; color:var(--fg); background:var(--card); border:1px solid var(--line);
+       border-radius:12px; padding:1rem 1.1rem; box-shadow:0 1px 2px rgba(0,0,0,.04);
+       transition:border-color .12s, box-shadow .12s, transform .12s; }
+a.ov-view:hover, a.ov-table:hover, a.ov-app:hover { text-decoration:none; border-color:var(--accent);
+       box-shadow:0 6px 18px rgba(0,0,0,.07); transform:translateY(-1px); }
+a.ov-view { align-items:flex-start; gap:.9rem; }
+.ov-icon { flex:none; display:grid; place-items:center; width:2.4rem; height:2.4rem; border-radius:10px;
+           background:var(--accent-bg); color:var(--accent); }
+.ov-view-text { flex:1; min-width:0; }
+.ov-view-what { font-size:.85rem; color:var(--muted); margin-top:.15rem; }
+.ov-view-desc { font-size:.88rem; margin-top:.4rem; }
+.ov-go { color:var(--muted); transition:transform .12s, color .12s; }
+a.ov-view:hover .ov-go { color:var(--accent); transform:translateX(3px); }
+a.ov-table { flex-direction:column; gap:.7rem; }
+.ov-table-head { display:flex; justify-content:space-between; align-items:baseline; gap:.5rem; }
+.ov-table-head strong { font-size:1.02rem; }
+.ov-count { font-size:1.35rem; font-weight:700; font-variant-numeric:tabular-nums; color:var(--accent); }
+.ov-links { display:flex; flex-direction:column; gap:.2rem; font-size:.86rem; }
+.ov-links:empty { display:none; }
+.ov-arrow { display:inline-block; width:1.2rem; color:var(--muted); }
+.ov-fields { display:flex; flex-wrap:wrap; gap:.3rem; margin-top:auto; }
+.ov-chip { font-size:.74rem; padding:.08rem .5rem; border-radius:999px; background:var(--bg); border:1px solid var(--line); color:var(--muted); }
+.ov-chip.computed { font-style:italic; }
+.ov-chip.computed::before { content:"ƒ "; font-style:normal; }
+.ov-chip.more { border-style:dashed; }
+a.ov-app { flex-direction:column; gap:.3rem; border-top:3px solid var(--app); }
+a.ov-app strong { font-size:1.1rem; }
+a.ov-app .dot { display:inline-block; width:.6rem; height:.6rem; border-radius:50%; background:var(--app); margin-right:.5rem; }
+a.ov-app p { margin:0; color:var(--muted); font-size:.9rem; }
 "#;
 
 const ICON_EDIT: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>"#;
@@ -1376,13 +1415,18 @@ async fn home(State(st): St, Extension(viewer): Extension<Viewer>) -> Page {
         return Ok(Redirect::to(&only.base).into_response());
     }
     let body = html! {
-        h1 { (root.title) }
+        section.ov-hero {
+            div.ov-eyebrow { "Welcome" @if let Some(u) = &viewer.0 { ", " (u) } }
+            h1 { (root.title) }
+            p.ov-desc { "Choose an application." }
+        }
         @if apps.is_empty() { p.muted { "No application is available to you." } }
-        div.cards {
+        div.ov-grid {
             @for app in &apps {
-                a.card href=(app.base) {
-                    strong { (app.title()) }
-                    div.muted { (app.tables.len()) " tables · " (app.views.len()) " views" }
+                a.ov-app href=(app.base) style={ "--app:" (accent_css(app.color.as_deref())) } {
+                    strong { span.dot {} (app.title()) }
+                    @if let Some(d) = &app.description { p { (d) } }
+                    div.muted { (plural(app.tables.len(), "table")) " · " (plural(app.views.len(), "view")) }
                 }
             }
         }
@@ -1390,33 +1434,89 @@ async fn home(State(st): St, Extension(viewer): Extension<Viewer>) -> Page {
     Ok(layout(root, &viewer, None, None, "Home", body))
 }
 
-/// Overview of an app: its views and tables.
+/// Overview of an app: what it holds, its views and its tables.
 async fn app_home(State(st): St, Extension(viewer): Extension<Viewer>, Path(app): Path<String>) -> Page {
     let cfg = app_or_404!(st, app);
+    let conn = st.conn.lock().unwrap();
+    let counts: Vec<(&str, i64)> = cfg
+        .tables
+        .keys()
+        .map(|t| Ok((t.as_str(), db::count(&conn, cfg, t)?)))
+        .collect::<Result<_, AppError>>()?;
+    let total: i64 = counts.iter().map(|(_, n)| n).sum();
+    let count_of = |t: &str| counts.iter().find(|(n, _)| *n == t).map_or(0, |(_, n)| *n);
+    let n = |x: i64| format_count(x);
+
     let body = html! {
-        h1 { (cfg.title()) }
+        section.ov-hero {
+            div.ov-eyebrow { "Application" }
+            h1 { (cfg.title()) }
+            @if let Some(d) = &cfg.description { p.ov-desc { (d) } }
+            div.ov-stats {
+                div.ov-stat { strong { (n(total)) } span { (if total == 1 { "record" } else { "records" }) } }
+                div.ov-stat { strong { (cfg.tables.len()) } span { (if cfg.tables.len() == 1 { "table" } else { "tables" }) } }
+                div.ov-stat { strong { (cfg.views.len()) } span { (if cfg.views.len() == 1 { "view" } else { "views" }) } }
+            }
+        }
         @if !cfg.views.is_empty() {
-            h2 { "Views" }
-            div.cards {
+            h2.ov-h { "Views" }
+            div.ov-grid {
                 @for (name, view) in &cfg.views {
-                    a.card href={ (cfg.base) "/v/" (name) } {
-                        strong { (view.title.as_deref().unwrap_or(name)) }
-                        div.muted { (view_kind_name(&view.kind)) " · " (view.kind.tables().join(" › ")) }
+                    a.ov-view href={ (cfg.base) "/v/" (name) } {
+                        span.ov-icon { (PreEscaped(view_icon(&view.kind))) }
+                        div.ov-view-text {
+                            strong { (view.title.as_deref().unwrap_or(name)) }
+                            div.ov-view-what { (view_summary(cfg, &view.kind)) }
+                            @if let Some(d) = &view.description { div.ov-view-desc { (d) } }
+                        }
+                        span.ov-go { "→" }
                     }
                 }
             }
         }
-        h2 { "Tables" }
-        div.cards {
+        h2.ov-h { "Data" }
+        div.ov-grid {
             @for (name, t) in &cfg.tables {
-                a.card href={ (cfg.base) "/t/" (name) } {
-                    strong { (cfg.table_label(name)) }
-                    div.muted {
-                        (t.fields.len()) " fields"
-                        @if let Some(p) = &t.parent { " · parent: " (cfg.table_label(p)) }
-                        @for (_, d) in t.fields.iter().filter(|(_, d)| d.field().table.is_some()) {
-                            " · → " (cfg.table_label(d.field().table.as_deref().unwrap()))
+                @let children: Vec<&str> = cfg.children_of(name).filter(|c| c != name).collect();
+                @let incoming: Vec<(&str, &str)> = cfg.relations_to(name).collect();
+                @let relations: Vec<(&String, crate::config::Field)> = t.fields.iter()
+                    .map(|(f, d)| (f, d.field()))
+                    .filter(|(_, f)| f.table.is_some() && !f.is_computed())
+                    .collect();
+                a.ov-table href={ (cfg.base) "/t/" (name) } {
+                    div.ov-table-head {
+                        strong { (cfg.table_label(name)) }
+                        span.ov-count { (n(count_of(name))) }
+                    }
+                    div.ov-links {
+                        @if t.is_recursive(name) {
+                            span.ov-link { span.ov-arrow { "⟲" } "tree of " (cfg.table_label(name).to_lowercase()) }
+                        } @else if let Some(p) = &t.parent {
+                            span.ov-link { span.ov-arrow { "↑" } "in " (cfg.table_label(p)) }
                         }
+                        @for c in &children {
+                            span.ov-link { span.ov-arrow { "↓" } (cfg.link_label(c, "parent_id").0) }
+                        }
+                        @for (other, f) in &incoming {
+                            span.ov-link { span.ov-arrow { "←" } (cfg.link_label(other, f).0)
+                                @if let (_, Some(via)) = cfg.link_label(other, f) { span.muted { " · via " (via) } } }
+                        }
+                        @for (f, rf) in &relations {
+                            span.ov-link {
+                                span.ov-arrow { "→" }
+                                (rf.label.clone().unwrap_or_else(|| f.to_string()))
+                                @if let Some(target) = &rf.table { span.muted { " · " (cfg.table_label(target)) } }
+                            }
+                        }
+                    }
+                    div.ov-fields {
+                        @for (f, d) in t.fields.iter().take(6) {
+                            @let fd = d.field();
+                            span.ov-chip.computed[fd.is_computed()] title=[fd.is_computed().then_some("computed")] {
+                                (fd.label.clone().unwrap_or_else(|| f.to_string()))
+                            }
+                        }
+                        @if t.fields.len() > 6 { span.ov-chip.more { "+" (t.fields.len() - 6) } }
                     }
                 }
             }
@@ -1425,14 +1525,74 @@ async fn app_home(State(st): St, Extension(viewer): Extension<Viewer>, Path(app)
     Ok(layout(&st.cfg, &viewer, Some(cfg), Some(""), cfg.title(), body))
 }
 
-fn view_kind_name(k: &ViewKind) -> &'static str {
+/// "1 table", "3 tables".
+fn plural(n: usize, word: &str) -> String {
+    if n == 1 { format!("1 {word}") } else { format!("{n} {word}s") }
+}
+
+/// 1234567 → "1 234 567".
+fn format_count(n: i64) -> String {
+    let s = n.abs().to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push('\u{202f}');
+        }
+        out.push(c);
+    }
+    if n < 0 { format!("-{out}") } else { out }
+}
+
+/// What a view shows, in a few words.
+fn view_summary(cfg: &App, k: &ViewKind) -> String {
+    let path = |p: &[String]| match cfg.resolve_path(p) {
+        Ok(steps) => {
+            let mut names: Vec<String> = steps
+                .iter()
+                .map(|s| match &s.link {
+                    None => cfg.table_label(&s.table).to_string(),
+                    Some(col) => cfg.link_label(&s.table, col).0,
+                })
+                .collect();
+            if let (Some(col), Some(last)) = (cfg.recursion(&steps), steps.last()) {
+                names.push(format!("{} › …", cfg.link_label(&last.table, &col).0));
+            }
+            names.join(" › ")
+        }
+        Err(_) => p.join(" › "),
+    };
+    let rows = |table: &str, o: &RowOptions| {
+        let mut s = cfg.table_label(table).to_string();
+        if !o.filter.is_empty() {
+            s += " · filtered";
+        }
+        if let Some(g) = &o.group {
+            let label = cfg.tables[table].fields.get(g).and_then(|d| d.field().label).unwrap_or_else(|| g.clone());
+            s += &format!(" · by {}", label.to_lowercase());
+        }
+        s
+    };
     match k {
-        ViewKind::List { .. } => "list",
-        ViewKind::Columns { .. } => "columns",
-        ViewKind::Tree { .. } => "tree",
-        ViewKind::Split { .. } => "split",
+        ViewKind::List { table, rows: o, .. } => format!("Table of {}", rows(table, o)),
+        ViewKind::Split { table, rows: o, .. } => format!("List & details of {}", rows(table, o)),
+        ViewKind::Columns { path: p, .. } => format!("Columns: {}", path(p)),
+        ViewKind::Tree { path: p, .. } => format!("Tree: {}", path(p)),
     }
 }
+
+fn view_icon(k: &ViewKind) -> &'static str {
+    match k {
+        ViewKind::List { .. } => ICON_VIEW_LIST,
+        ViewKind::Columns { .. } => ICON_VIEW_COLUMNS,
+        ViewKind::Tree { .. } => ICON_VIEW_TREE,
+        ViewKind::Split { .. } => ICON_VIEW_SPLIT,
+    }
+}
+
+const ICON_VIEW_LIST: &str = r#"<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M3 14h18M9 9v11"/></svg>"#;
+const ICON_VIEW_COLUMNS: &str = r#"<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16"/></svg>"#;
+const ICON_VIEW_TREE: &str = r#"<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="6" height="5" rx="1"/><rect x="13" y="10" width="8" height="5" rx="1"/><rect x="13" y="17" width="8" height="4" rx="1"/><path d="M6 8v11h7M6 12.5h7"/></svg>"#;
+const ICON_VIEW_SPLIT: &str = r#"<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M10 4v16M5.5 8h2M5.5 12h2M5.5 16h2"/></svg>"#;
 
 async fn view_page(
     State(st): St,

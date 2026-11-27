@@ -42,6 +42,8 @@ pub struct App {
     #[serde(skip)]
     pub base: String,
     pub title: Option<String>,
+    /// Short text shown on the overview page.
+    pub description: Option<String>,
     /// Accent color of the app: a palette name or `#hex` (default: orange).
     pub color: Option<String>,
     /// Users allowed to use this app (all logged-in users when omitted).
@@ -393,6 +395,8 @@ pub struct Step {
 #[derive(Debug, Deserialize)]
 pub struct View {
     pub title: Option<String>,
+    /// Short text shown on the overview page.
+    pub description: Option<String>,
     #[serde(flatten)]
     pub kind: ViewKind,
 }
@@ -542,17 +546,6 @@ impl RowOptions {
 
 fn default_depth() -> usize {
     10
-}
-
-impl ViewKind {
-    pub fn tables(&self) -> Vec<&str> {
-        match self {
-            ViewKind::List { table, .. } | ViewKind::Split { table, .. } => vec![table.as_str()],
-            ViewKind::Columns { path, .. } | ViewKind::Tree { path, .. } => {
-                path.iter().map(String::as_str).collect()
-            }
-        }
-    }
 }
 
 /// Maximum chain of computed fields (compute, lookup, count, sum) using each other.

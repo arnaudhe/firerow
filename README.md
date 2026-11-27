@@ -145,6 +145,11 @@ liens, boutons, focus) : `blue`, `green`, `orange` (défaut), `purple`, `red`,
 `teal`, `pink`, `yellow`, `gray` — avec une teinte adaptée au mode sombre — ou
 un code `#rrggbb`. Chaque onglet d'application porte une pastille de sa couleur.
 
+La page « Overview » d'une application présente ses chiffres clés, ses vues
+(icône par type, ce qu'elles montrent) et ses tables (nombre de lignes, liens
+parent / enfants / relations, champs, `ƒ` pour les champs calculés). Une
+application et une vue acceptent une `description` affichée sur cette page.
+
 L'interface affiche les applications en onglets dans le bandeau du haut et,
 en dessous, les vues de l'application courante.
 

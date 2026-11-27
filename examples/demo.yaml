@@ -24,6 +24,7 @@ users:
 apps:
   org:
     title: Organisation
+    description: Venues, their events over the years, and the people who run them.
     color: blue                 # accent color: blue, green, orange, purple, red, teal, pink, yellow, gray or #hex
     users: [admin, user]        # users allowed in this app
     tables:
@@ -94,6 +95,7 @@ apps:
     views:
       sites:
         title: Sites › Events
+        description: Pick a venue to browse its events.
         type: columns
         path: [site, event]         # follows the parent link
         fields:                     # shown under each row by default (changeable in the UI)
@@ -146,6 +148,7 @@ apps:
 
       active:
         title: Active events
+        description: Everything not cancelled, year by year.
         type: list
         table: event
         columns: [display, status, category, starts_at, attendees]   # 'display' / 'parent': only these, in order (no venue here)
@@ -156,6 +159,7 @@ apps:
 
   family:
     title: Family
+    description: A family tree over four generations.
     color: green
     users: [admin]
     tables:
@@ -176,6 +180,7 @@ apps:
     views:
       family:
         title: Family tree
+        description: Everyone, from the oldest generation down.
         type: tree
         path: [person]            # recursive table: the tree goes as deep as the data
         fields: { person: [birth] }
