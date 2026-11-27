@@ -39,6 +39,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/a/{app}/t/{table}", get(table_page))
         .route("/a/{app}/t/{table}/{id}", get(record_page))
         .route("/a/{app}/create/{table}", post(create))
+        .route("/a/{app}/update/{table}/{id}", post(update))
+        .route("/a/{app}/delete/{table}/{id}", post(delete))
+        .route("/a/{app}/link/{table}", post(link))
+        .route("/a/{app}/unlink/{table}/{id}", post(unlink))
         .route("/login", get(login_page).post(login))
         .route("/logout", post(logout))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth))
@@ -435,7 +439,33 @@ nav.group-tabs a.tab.active { color:var(--fg); border-bottom-color:var(--accent)
 nav.group-tabs a.tab .pill { margin-left:.4rem; }
 form.group-select { margin:0 0 1.1rem; }
 form.group-select select { padding:.45rem .6rem; border-radius:8px; min-width:220px; }
+/* edit / delete / link */
+.record-actions { margin-left:auto; display:flex; gap:.5rem; }
+button.tool-btn { display:inline-flex; align-items:center; gap:.35rem; font-size:.88rem; font-weight:600;
+       padding:.38rem .75rem; border-radius:8px; background:var(--card); border:1px solid var(--line); color:var(--fg); white-space:nowrap; }
+button.tool-btn:hover { background:var(--bg); border-color:var(--muted); }
+button.tool-btn.danger-text { color:var(--err); }
+button.tool-btn.danger-text:hover { border-color:var(--err); background:color-mix(in srgb, var(--err) 8%, var(--card)); }
+button.tool-btn:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.fm-eyebrow.danger { color:var(--err); }
+.fm-foot button.danger { background:var(--err); border-color:var(--err); color:#fff; }
+.fm-body p { margin:0; }
+.impact { border:1px solid color-mix(in srgb, var(--err) 35%, transparent); background:color-mix(in srgb, var(--err) 7%, var(--card));
+          border-radius:8px; padding:.6rem .8rem; }
+.impact.soft { border-color:var(--line); background:var(--bg); }
+.impact-title { font-size:.72rem; font-weight:650; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin-bottom:.3rem; }
+.impact ul { margin:0; padding-left:1.1rem; }
+table.grid th.act, table.grid td.act { width:1%; padding:.2rem .6rem .2rem 0; text-align:right; cursor:default; }
+button.unlink { background:none; border:0; color:var(--muted); padding:.3rem; border-radius:6px; display:inline-flex; opacity:0; }
+table.grid tbody tr:hover button.unlink, button.unlink:focus-visible { opacity:1; }
+button.unlink:hover { color:var(--err); background:color-mix(in srgb, var(--err) 10%, var(--card)); }
+@media (hover: none) { button.unlink { opacity:.7; } }
 "#;
+
+const ICON_EDIT: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>"#;
+const ICON_TRASH: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/></svg>"#;
+const ICON_LINK: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>"#;
+const ICON_UNLINK: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>"#;
 
 const ICON_PLUS: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>"#;
 
@@ -680,16 +710,61 @@ fn row_select(
     required: bool,
     empty_label: &str,
     autofocus: bool,
+    selected: Option<i64>,
+    exclude: &dyn Fn(&Row) -> bool,
 ) -> Result<Markup, AppError> {
-    let rows = db::fetch(conn, cfg, target, Filter::All, None)?;
+    let rows: Vec<Row> = db::fetch(conn, cfg, target, Filter::All, None)?.into_iter().filter(|r| !exclude(r)).collect();
     let t = &cfg.tables[target];
     Ok(html! {
         select name=(name) required[required] autofocus[autofocus] {
             @if !required { option value="" { (empty_label) } }
             @if required && rows.is_empty() { option value="" disabled selected { "(no " (cfg.table_label(target)) ")" } }
-            @for r in &rows { option value=(r.id) { (db::label(t, r)) } }
+            @for r in &rows { option value=(r.id) selected[selected == Some(r.id)] { (db::label(t, r)) } }
         }
     })
+}
+
+/// Unique id for a dialog of the page.
+fn dialog_id(prefix: &str) -> String {
+    static NEXT_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    format!("{prefix}-{}", NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+}
+
+/// A button opening a form in a modal dialog (invoker commands, with a JS
+/// fallback for browsers without them).
+struct ModalForm<'a> {
+    id: String,
+    button: Markup,
+    button_class: &'a str,
+    eyebrow: &'a str,
+    title: &'a str,
+    action: String,
+    body: Markup,
+    submit: &'a str,
+    danger: bool,
+}
+
+fn modal_form(m: ModalForm) -> Markup {
+    let id = &m.id;
+    html! {
+        button class=(m.button_class) type="button" commandfor=(id) command="show-modal" { (m.button) }
+        dialog.form-modal id=(id) aria-labelledby={ (id) "-title" } {
+            form.create method="post" action=(m.action) {
+                div.fm-head {
+                    div {
+                        div.fm-eyebrow.danger[m.danger] { (m.eyebrow) }
+                        h2 id={ (id) "-title" } { (m.title) }
+                    }
+                    button.modal-close type="button" commandfor=(id) command="close" aria-label="Close" { "×" }
+                }
+                div.fm-body { (m.body) }
+                div.fm-foot {
+                    button.secondary type="button" commandfor=(id) command="close" { "Cancel" }
+                    button.danger[m.danger] type="submit" { (m.submit) }
+                }
+            }
+        }
+    }
 }
 
 fn create_form(
@@ -699,75 +774,210 @@ fn create_form(
     fixed: &Fixed,
     return_to: &str,
 ) -> Result<Markup, AppError> {
+    record_form(cfg, conn, table, fixed, return_to, None)
+}
+
+/// Value of a field as an input value.
+fn input_value(kind: FieldType, v: &rusqlite::types::Value) -> String {
+    let s = db::show(v);
+    match kind {
+        // `datetime-local` wants `YYYY-MM-DDTHH:MM[:SS]`.
+        FieldType::Datetime => s.replacen(' ', "T", 1),
+        _ => s,
+    }
+}
+
+/// Create form (`edit = None`) or edit form of `edit`, behind a button.
+fn record_form(
+    cfg: &App,
+    conn: &Connection,
+    table: &str,
+    fixed: &Fixed,
+    return_to: &str,
+    edit: Option<&Row>,
+) -> Result<Markup, AppError> {
+    use rusqlite::types::Value;
     let t = &cfg.tables[table];
     let hidden_value = |v: Option<i64>| v.map(|v| v.to_string()).unwrap_or_default();
+    let recursive = t.is_recursive(table);
 
+    // In a recursive table, a record cannot move under itself (or below it:
+    // checked when saving).
+    let not_self = |r: &Row| edit.is_some_and(|e| recursive && e.id == r.id);
     let parent = match (&t.parent, fixed_value(fixed, "parent_id")) {
         (None, _) => html! {},
         (Some(_), Some(v)) => html! { input type="hidden" name="_parent" value=(hidden_value(v)); },
         (Some(ptable), None) => html! {
             label {
                 (cfg.parent_label(table))
-                (row_select(cfg, conn, "_parent", ptable, !t.is_recursive(table), "— none —", true)?)
+                (row_select(cfg, conn, "_parent", ptable, !recursive, "— none —", true,
+                    edit.and_then(|e| e.parent_id), &not_self)?)
             }
         },
     };
     // The first visible control gets the focus when the form opens.
     let mut first = !matches!((&t.parent, fixed_value(fixed, "parent_id")), (Some(_), None));
     let mut inputs = vec![];
-    for (name, def) in &t.fields {
+    for (i, (name, def)) in t.fields.iter().enumerate() {
         let f = def.field();
         if let Some(v) = fixed_value(fixed, name) {
             inputs.push(html! { input type="hidden" name=(name) value=(hidden_value(v)); });
             continue;
         }
+        let current = edit.map(|e| &e.values[i]).filter(|v| **v != Value::Null);
         let focus = std::mem::replace(&mut first, false);
         let control = match (&f.table, f.kind) {
-            (Some(target), _) => row_select(cfg, conn, name, target, f.required, "—", focus)?,
-            (None, FieldType::Enum) => html! {
-                select name=(name) required[f.required] autofocus[focus] {
-                    @if !f.required { option value="" { "—" } }
-                    @for o in f.options() { option value=(o.value) { (o.label) } }
+            (Some(target), _) => {
+                let sel = match current { Some(Value::Integer(id)) => Some(*id), _ => None };
+                row_select(cfg, conn, name, target, f.required, "—", focus, sel, &|_| false)?
+            }
+            (None, FieldType::Enum) => {
+                let sel = current.map(db::show);
+                html! {
+                    select name=(name) required[f.required] autofocus[focus] {
+                        @if !f.required { option value="" { "—" } }
+                        @for o in f.options() {
+                            option value=(o.value) selected[sel.as_deref() == Some(o.value)] { (o.label) }
+                        }
+                    }
                 }
-            },
+            }
             (None, _) => html! {
                 input type=(input_type(f.kind)) name=(name) required[f.required] autofocus[focus]
-                    step=[(f.kind == FieldType::Number).then_some("any")];
+                    step=[(f.kind == FieldType::Number).then_some("any")]
+                    value=[current.map(|v| input_value(f.kind, v))];
             },
         };
         inputs.push(html! {
             label { (f.label.as_deref().unwrap_or(name)) @if f.required { " *" } (control) }
         });
     }
-    // A "Create" button opening the form in a modal dialog (invoker commands,
-    // with a JS fallback for browsers without them).
-    static NEXT_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let id = format!("create-{}", NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-    Ok(html! {
-        button.create-btn type="button" commandfor=(id) command="show-modal" {
-            (PreEscaped(ICON_PLUS)) "Create"
+    let body = html! {
+        input type="hidden" name="_return" value=(return_to);
+        (parent)
+        @for i in inputs { (i) }
+    };
+    Ok(match edit {
+        None => modal_form(ModalForm {
+            id: dialog_id("create"),
+            button: html! { (PreEscaped(ICON_PLUS)) "Create" },
+            button_class: "create-btn",
+            eyebrow: "New record",
+            title: cfg.table_label(table),
+            action: format!("{}/create/{table}", cfg.base),
+            body,
+            submit: "Create",
+            danger: false,
+        }),
+        Some(row) => {
+            let label = db::label(t, row);
+            modal_form(ModalForm {
+                id: dialog_id("edit"),
+                button: html! { (PreEscaped(ICON_EDIT)) "Edit" },
+                button_class: "tool-btn",
+                eyebrow: "Edit record",
+                title: &label,
+                action: format!("{}/update/{table}/{}", cfg.base, row.id),
+                body,
+                submit: "Save",
+                danger: false,
+            })
         }
-        dialog.form-modal id=(id) aria-labelledby={ (id) "-title" } {
-            form.create method="post" action={ (cfg.base) "/create/" (table) } {
-                div.fm-head {
-                    div {
-                        div.fm-eyebrow { "New record" }
-                        h2 id={ (id) "-title" } { (cfg.table_label(table)) }
+    })
+}
+
+/// Delete button and confirmation, listing what goes with the record.
+fn delete_form(cfg: &App, conn: &Connection, table: &str, row: &Row, after: &str) -> Result<Markup, AppError> {
+    let plan = db::delete_plan(conn, cfg, table, row.id)?;
+    let label = db::label(&cfg.tables[table], row);
+    let also: Vec<(String, usize)> = plan
+        .deleted
+        .iter()
+        .skip(1)
+        .map(|(t, ids)| (cfg.table_label(t).to_string(), ids.len()))
+        .chain(plan.deleted.first().filter(|(_, ids)| ids.len() > 1).map(|(t, ids)| (cfg.table_label(t).to_string(), ids.len() - 1)))
+        .collect();
+    let body = html! {
+        input type="hidden" name="_return" value=(after);
+        p { "Delete " strong { (label) } " ?" }
+        @if !also.is_empty() {
+            div.impact {
+                div.impact-title { "Also deleted" }
+                ul { @for (t, n) in &also { li { strong { (n) } " " (t) } } }
+            }
+        }
+        @if !plan.unlinked.is_empty() {
+            div.impact.soft {
+                div.impact-title { "Kept, without their link" }
+                ul {
+                    @for (t, f, n) in &plan.unlinked {
+                        @let fl = cfg.tables[t].fields[f.as_str()].field().label.unwrap_or_else(|| f.clone());
+                        li { strong { (n) } " " (cfg.table_label(t)) " lose their " (fl) }
                     }
-                    button.modal-close type="button" commandfor=(id) command="close" aria-label="Close" { "×" }
-                }
-                div.fm-body {
-                    input type="hidden" name="_return" value=(return_to);
-                    (parent)
-                    @for i in inputs { (i) }
-                }
-                div.fm-foot {
-                    button.secondary type="button" commandfor=(id) command="close" { "Cancel" }
-                    button type="submit" { "Create" }
                 }
             }
         }
-    })
+        p.muted { "This cannot be undone." }
+    };
+    Ok(modal_form(ModalForm {
+        id: dialog_id("delete"),
+        button: html! { (PreEscaped(ICON_TRASH)) "Delete" },
+        button_class: "tool-btn danger-text",
+        eyebrow: "Delete record",
+        title: &label,
+        action: format!("{}/delete/{table}/{}", cfg.base, row.id),
+        body,
+        submit: "Delete",
+        danger: true,
+    }))
+}
+
+/// Link button: attach an existing row of `table` to the record `to` through `col`.
+fn link_form(cfg: &App, conn: &Connection, table: &str, col: &str, to: i64, here: &str) -> Result<Markup, AppError> {
+    let t = &cfg.tables[table];
+    let rows = db::fetch(conn, cfg, table, Filter::All, None)?;
+    // Already linked rows, and (recursive parent) the record and its ancestors, are left out.
+    let mut excluded = std::collections::HashSet::new();
+    if col == "parent_id" {
+        let mut cur = Some(to);
+        while let Some(id) = cur {
+            if !excluded.insert(id) { break; }
+            cur = db::get(conn, cfg, table, id)?.and_then(|r| r.parent_id);
+        }
+    }
+    let idx = t.fields.get_index_of(col);
+    let candidates: Vec<&Row> = rows
+        .iter()
+        .filter(|r| !excluded.contains(&r.id))
+        .filter(|r| match idx {
+            Some(i) => r.values[i] != rusqlite::types::Value::Integer(to),
+            None => r.parent_id != Some(to),
+        })
+        .collect();
+    let (name, _) = cfg.link_label(table, col);
+    let body = html! {
+        input type="hidden" name="_return" value=(here);
+        input type="hidden" name="_col" value=(col);
+        input type="hidden" name="_to" value=(to);
+        label {
+            (cfg.table_label(table))
+            select name="_row" required autofocus {
+                @if candidates.is_empty() { option value="" disabled selected { "(nothing to link)" } }
+                @for r in &candidates { option value=(r.id) { (db::label(t, r)) } }
+            }
+        }
+    };
+    Ok(modal_form(ModalForm {
+        id: dialog_id("link"),
+        button: html! { (PreEscaped(ICON_LINK)) "Link" },
+        button_class: "tool-btn",
+        eyebrow: "Link existing",
+        title: &name,
+        action: format!("{}/link/{table}", cfg.base),
+        body,
+        submit: "Link",
+        danger: false,
+    }))
 }
 
 async fn create(
@@ -800,6 +1010,93 @@ async fn create(
         Ok(_) => Redirect::to(&back).into_response(),
         Err(e) => redirect_error(&back, &e),
     })
+}
+
+/// Local `_return` of a submitted form, or `default`.
+fn form_back(form: &HashMap<String, String>, default: String) -> String {
+    form.get("_return").filter(|r| r.starts_with('/') && !r.starts_with("//")).cloned().unwrap_or(default)
+}
+
+fn form_id(form: &HashMap<String, String>, key: &str) -> Result<Option<i64>, ()> {
+    match form.get(key).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        None => Ok(None),
+        Some(s) => s.parse().map(Some).map_err(|_| ()),
+    }
+}
+
+fn done(back: &str, res: Result<(), String>) -> Response {
+    match res {
+        Ok(()) => Redirect::to(back).into_response(),
+        Err(e) => redirect_error(back, &e),
+    }
+}
+
+async fn update(
+    State(st): St,
+    Path((app, table, id)): Path<(String, String, i64)>,
+    Form(form): Form<Vec<(String, String)>>,
+) -> Page {
+    let cfg = app_or_404!(st, app);
+    if !cfg.tables.contains_key(&table) {
+        return not_found("table");
+    }
+    let form: HashMap<String, String> = form.into_iter().collect();
+    let back = form_back(&form, format!("{}/t/{table}/{id}", cfg.base));
+    let Ok(parent_id) = form_id(&form, "_parent") else { return Ok(redirect_error(&back, "invalid parent")) };
+    let conn = st.conn.lock().unwrap();
+    Ok(done(&back, db::update(&conn, cfg, &table, id, parent_id, &form)))
+}
+
+async fn delete(
+    State(st): St,
+    Path((app, table, id)): Path<(String, String, i64)>,
+    Form(form): Form<Vec<(String, String)>>,
+) -> Page {
+    let cfg = app_or_404!(st, app);
+    if !cfg.tables.contains_key(&table) {
+        return not_found("table");
+    }
+    let form: HashMap<String, String> = form.into_iter().collect();
+    let back = form_back(&form, format!("{}/t/{table}", cfg.base));
+    let conn = st.conn.lock().unwrap();
+    Ok(done(&back, db::delete(&conn, cfg, &table, id).map_err(|e| e.to_string())))
+}
+
+/// Attach the row `_row` of `table` to `_to` through the link column `_col`.
+async fn link(
+    State(st): St,
+    Path((app, table)): Path<(String, String)>,
+    Form(form): Form<Vec<(String, String)>>,
+) -> Page {
+    let cfg = app_or_404!(st, app);
+    if !cfg.tables.contains_key(&table) {
+        return not_found("table");
+    }
+    let form: HashMap<String, String> = form.into_iter().collect();
+    let back = form_back(&form, format!("{}/t/{table}", cfg.base));
+    let (Ok(Some(row)), Ok(Some(to))) = (form_id(&form, "_row"), form_id(&form, "_to")) else {
+        return Ok(redirect_error(&back, "nothing to link"));
+    };
+    let col = form.get("_col").map(String::as_str).unwrap_or("");
+    let conn = st.conn.lock().unwrap();
+    Ok(done(&back, db::set_link(&conn, cfg, &table, row, col, Some(to))))
+}
+
+/// Clear the link column `_col` of a row.
+async fn unlink(
+    State(st): St,
+    Path((app, table, id)): Path<(String, String, i64)>,
+    Form(form): Form<Vec<(String, String)>>,
+) -> Page {
+    let cfg = app_or_404!(st, app);
+    if !cfg.tables.contains_key(&table) {
+        return not_found("table");
+    }
+    let form: HashMap<String, String> = form.into_iter().collect();
+    let back = form_back(&form, format!("{}/t/{table}/{id}", cfg.base));
+    let col = form.get("_col").map(String::as_str).unwrap_or("");
+    let conn = st.conn.lock().unwrap();
+    Ok(done(&back, db::set_link(&conn, cfg, &table, id, col, None)))
 }
 
 fn redirect_error(back: &str, msg: &str) -> Response {
@@ -927,6 +1224,7 @@ fn table_card(
     hide: Option<&str>,
     sort: Option<(&str, bool)>,
     form: Markup,
+    unlink: Option<(&str, &str)>,
 ) -> Result<Markup, AppError> {
     let t = &cfg.tables[table];
     let rels = db::relation_labels(conn, cfg, table)?;
@@ -984,6 +1282,7 @@ fn table_card(
                                     (def.field().label.unwrap_or_else(|| name.clone()))
                                 }
                             }
+                            @if unlink.is_some() { th.act {} }
                         } }
                         tbody {
                             @for r in rows {
@@ -996,6 +1295,15 @@ fn table_card(
                                         } }
                                     }
                                     @for i in &shown { td.num[is_num(*i)] { (cell(cfg, table, r, *i, &rels)) } }
+                                    @if let Some((col, back)) = unlink {
+                                        td.act {
+                                            form.unlink method="post" action={ (cfg.base) "/unlink/" (table) "/" (r.id) } {
+                                                input type="hidden" name="_col" value=(col);
+                                                input type="hidden" name="_return" value=(back);
+                                                button.unlink type="submit" title="Unlink" aria-label="Unlink" { (PreEscaped(ICON_UNLINK)) }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1159,7 +1467,7 @@ fn list_view(
     let title = html! { (cfg.table_label(table)) };
     Ok(html! {
         (bar)
-        (table_card(cfg, conn, table, Some(title), &rows, columns, None, opts.sort(), form)?)
+        (table_card(cfg, conn, table, Some(title), &rows, columns, None, opts.sort(), form, None)?)
     })
 }
 
@@ -1541,7 +1849,7 @@ fn split_view(
         form: create_form(cfg, conn, table, &vec![], &here)?,
     })?;
     let detail = match selected.and_then(|id| rows.iter().find(|r| r.id == id)) {
-        Some(row) => record_body(cfg, conn, table, row, &here, error)?,
+        Some(row) => record_body(cfg, conn, table, row, &here, &view_url(&base_url, g.as_deref(), None), error)?,
         None => html! { div.empty { "Nothing selected." } },
     };
     Ok(html! {
@@ -1618,12 +1926,14 @@ fn tree_level(
 
 /// Content of a record (page, modal, split view): ancestors, fields and
 /// one table per link (children and rows pointing to it through a relation).
+/// `after_delete` is where to go once the record is deleted.
 fn record_body(
     cfg: &App,
     conn: &Connection,
     table: &str,
     row: &Row,
     here: &str,
+    after_delete: &str,
     error: Option<&str>,
 ) -> Result<Markup, AppError> {
     // Walk up the parent chain (bounded, in case of cycles).
@@ -1650,8 +1960,17 @@ fn record_body(
             a.tlink href={ (cfg.base) "/t/" (child) } { (name) }
             @if let Some(v) = &via { span.via { " via " (v) } }
         };
-        let form = create_form(cfg, conn, child, &fixed, &here)?;
-        sections.push(table_card(cfg, conn, child, Some(title), &kids, None, Some(col), None, form)?);
+        let link = if db::link_assignable(cfg, child, col) {
+            Some(link_form(cfg, conn, child, col, row.id, here)?)
+        } else {
+            None
+        };
+        let actions = html! {
+            @if let Some(l) = link { (l) }
+            (create_form(cfg, conn, child, &fixed, here)?)
+        };
+        let unlink = db::link_optional(cfg, child, col).then_some((col, here));
+        sections.push(table_card(cfg, conn, child, Some(title), &kids, None, Some(col), None, actions, unlink)?);
     }
 
     let label = db::label(&cfg.tables[table], row);
@@ -1663,6 +1982,10 @@ fn record_body(
         div.record-head {
             h1 { (label) }
             span.pill { (cfg.table_label(&table)) " #" (row.id) }
+            div.record-actions {
+                (record_form(cfg, conn, table, &vec![], here, Some(row))?)
+                (delete_form(cfg, conn, table, row, after_delete)?)
+            }
         }
         @if let Some(e) = error { div.error { (e) } }
         (record_fields(cfg, conn, table, row)?)
@@ -1692,7 +2015,12 @@ async fn record_page(
         None => return_url(&uri),
     };
 
-    let body = record_body(cfg, &conn, &table, &row, &here, q.error.as_deref())?;
+    // Once deleted: the page behind the modal, else the table.
+    let after_delete = match q.back.as_deref().filter(|b| partial && b.starts_with('/') && !b.starts_with("//")) {
+        Some(back) => back.to_string(),
+        None => format!("{}/t/{table}", cfg.base),
+    };
+    let body = record_body(cfg, &conn, &table, &row, &here, &after_delete, q.error.as_deref())?;
     let label = db::label(&cfg.tables[&table], &row);
     if partial {
         return Ok(body.into_response());

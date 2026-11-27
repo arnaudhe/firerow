@@ -423,6 +423,13 @@ impl Config {
                 *p = dir.join(&*p).to_string_lossy().into_owned();
             }
         }
+        cfg.finish_load()?;
+        Ok(cfg)
+    }
+
+    /// Checks the parsed config and fills the derived fields (app names, parents…).
+    pub fn finish_load(&mut self) -> Result<()> {
+        let cfg = self;
         if cfg.apps.is_empty() {
             bail!("no apps defined");
         }
@@ -453,7 +460,7 @@ impl Config {
                 }
             }
         }
-        Ok(cfg)
+        Ok(())
     }
 }
 
@@ -683,6 +690,16 @@ impl App {
         self.tables
             .iter()
             .flat_map(move |(tn, t)| t.relations_to(name).map(move |f| (tn.as_str(), f)))
+    }
+
+    /// Every `(table, field)` relation of the app.
+    pub fn relations_to_all(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
+        self.tables.iter().flat_map(|(tn, t)| {
+            t.fields
+                .iter()
+                .filter(|(_, d)| d.field().table.is_some())
+                .map(move |(f, _)| (tn.as_str(), f.as_str()))
+        })
     }
 
     /// Tables whose parent is `name`.

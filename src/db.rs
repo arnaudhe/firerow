@@ -175,16 +175,17 @@ pub fn get(conn: &Connection, cfg: &App, table: &str, id: i64) -> Result<Option<
 
 /// Validates the submitted form values and inserts a row.
 /// Returns a user-facing error message on validation failure.
-pub fn insert(
+/// Validated column values of a row from a submitted form (parent first).
+fn form_values(
     conn: &Connection,
     cfg: &App,
     table: &str,
     parent_id: Option<i64>,
     form: &HashMap<String, String>,
-) -> Result<i64, String> {
+) -> Result<(Vec<String>, Vec<Value>), String> {
     let t = &cfg.tables[table];
     if t.parent.is_some() && parent_id.is_none() && !t.is_recursive(table) {
-        return Err(format!("a parent {} is required", cfg.table_label(t.parent.as_ref().unwrap())));
+        return Err(format!("{} is required", cfg.parent_label(table)));
     }
     if let (Some(parent), Some(pid)) = (&t.parent, parent_id) {
         if get(conn, cfg, parent, pid).map_err(|e| e.to_string())?.is_none() {
@@ -220,6 +221,17 @@ pub fn insert(
         cols.push(format!("\"{name}\""));
         args.push(value);
     }
+    Ok((cols, args))
+}
+
+pub fn insert(
+    conn: &Connection,
+    cfg: &App,
+    table: &str,
+    parent_id: Option<i64>,
+    form: &HashMap<String, String>,
+) -> Result<i64, String> {
+    let (cols, args) = form_values(conn, cfg, table, parent_id, form)?;
     let marks = vec!["?"; cols.len()].join(", ");
     conn.execute(
         &format!("INSERT INTO \"{}\" ({}) VALUES ({marks})", cfg.sql(table), cols.join(", ")),
@@ -227,6 +239,187 @@ pub fn insert(
     )
     .map_err(|e| e.to_string())?;
     Ok(conn.last_insert_rowid())
+}
+
+/// Replaces every field (and the parent) of a row with the submitted form.
+pub fn update(
+    conn: &Connection,
+    cfg: &App,
+    table: &str,
+    id: i64,
+    parent_id: Option<i64>,
+    form: &HashMap<String, String>,
+) -> Result<(), String> {
+    if get(conn, cfg, table, id).map_err(|e| e.to_string())?.is_none() {
+        return Err(format!("record #{id} does not exist"));
+    }
+    if cfg.tables[table].is_recursive(table) {
+        check_no_cycle(conn, cfg, table, id, parent_id)?;
+    }
+    let (cols, mut args) = form_values(conn, cfg, table, parent_id, form)?;
+    let sets: Vec<String> = cols.iter().map(|c| format!("{c} = ?")).collect();
+    args.push(Value::Integer(id));
+    conn.execute(
+        &format!("UPDATE \"{}\" SET {} WHERE id = ?", cfg.sql(table), sets.join(", ")),
+        params_from_iter(args),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// In a recursive table, `id` cannot be placed under itself or one of its descendants.
+fn check_no_cycle(conn: &Connection, cfg: &App, table: &str, id: i64, parent: Option<i64>) -> Result<(), String> {
+    let mut cur = parent;
+    let mut steps = 0;
+    while let Some(p) = cur {
+        if p == id {
+            return Err("a record cannot be placed under itself or one of its descendants".into());
+        }
+        steps += 1;
+        if steps > 10_000 {
+            break;
+        }
+        cur = get(conn, cfg, table, p).map_err(|e| e.to_string())?.and_then(|r| r.parent_id);
+    }
+    Ok(())
+}
+
+/// Whether the link column `col` of `table` may be empty (so it can be unlinked):
+/// an optional relation field, or the parent of a recursive table.
+pub fn link_optional(cfg: &App, table: &str, col: &str) -> bool {
+    let t = &cfg.tables[table];
+    match col {
+        "parent_id" => t.is_recursive(table),
+        f => t.fields.get(f).is_some_and(|d| !d.field().required && d.field().table.is_some()),
+    }
+}
+
+/// Whether existing rows can be attached through `col` (Link button):
+/// any relation field, or the parent of a recursive table.
+pub fn link_assignable(cfg: &App, table: &str, col: &str) -> bool {
+    let t = &cfg.tables[table];
+    match col {
+        "parent_id" => t.is_recursive(table),
+        f => t.fields.get(f).is_some_and(|d| d.field().table.is_some()),
+    }
+}
+
+/// Target table of a link column.
+fn link_target<'a>(cfg: &'a App, table: &str, col: &str) -> Option<&'a str> {
+    let t = &cfg.tables[table];
+    match col {
+        "parent_id" => t.parent.as_deref(),
+        f => t.fields.get(f).and_then(|d| match d {
+            crate::config::FieldDef::Full(f) => f.table.as_deref(),
+            crate::config::FieldDef::Short(_) => None,
+        }),
+    }
+}
+
+/// Sets (`to = Some`) or clears (`None`) the link column `col` of a row.
+pub fn set_link(conn: &Connection, cfg: &App, table: &str, id: i64, col: &str, to: Option<i64>) -> Result<(), String> {
+    let allowed = match to {
+        Some(_) => link_assignable(cfg, table, col),
+        None => link_optional(cfg, table, col),
+    };
+    if !allowed {
+        return Err("this link cannot be changed here".into());
+    }
+    if get(conn, cfg, table, id).map_err(|e| e.to_string())?.is_none() {
+        return Err(format!("record #{id} does not exist"));
+    }
+    if let Some(target_id) = to {
+        let target = link_target(cfg, table, col).ok_or("unknown link")?;
+        if get(conn, cfg, target, target_id).map_err(|e| e.to_string())?.is_none() {
+            return Err(format!("{} #{target_id} does not exist", cfg.table_label(target)));
+        }
+        if col == "parent_id" {
+            check_no_cycle(conn, cfg, table, id, Some(target_id))?;
+        }
+    }
+    conn.execute(
+        &format!("UPDATE \"{}\" SET \"{col}\" = ? WHERE id = ?", cfg.sql(table)),
+        rusqlite::params![to, id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// What deleting a record implies: the rows deleted with it (its children,
+/// recursively) and the rows that only lose a relation to one of them.
+pub struct DeletePlan {
+    /// table → ids, in deletion order (descendants last).
+    pub deleted: Vec<(String, Vec<i64>)>,
+    /// (table, field) → number of rows whose relation is cleared.
+    pub unlinked: Vec<(String, String, usize)>,
+}
+
+pub fn delete_plan(conn: &Connection, cfg: &App, table: &str, id: i64) -> Result<DeletePlan> {
+    let mut deleted: Vec<(String, Vec<i64>)> = vec![(table.to_string(), vec![id])];
+    let mut seen: HashMap<String, std::collections::HashSet<i64>> = HashMap::new();
+    seen.entry(table.to_string()).or_default().insert(id);
+    let mut queue = vec![(table.to_string(), id)];
+    while let Some((t, pid)) = queue.pop() {
+        for child in cfg.children_of(&t) {
+            let kids = fetch(conn, cfg, child, Filter::Link("parent_id", Some(pid)), None)?;
+            let new: Vec<i64> = kids
+                .iter()
+                .map(|k| k.id)
+                .filter(|k| seen.entry(child.to_string()).or_default().insert(*k))
+                .collect();
+            for k in &new {
+                queue.push((child.to_string(), *k));
+            }
+            if !new.is_empty() {
+                match deleted.iter_mut().find(|(tn, _)| tn == child) {
+                    Some((_, ids)) => ids.extend(new),
+                    None => deleted.push((child.to_string(), new)),
+                }
+            }
+        }
+    }
+    let mut unlinked = vec![];
+    for (t, f) in cfg.relations_to_all() {
+        let mut count = 0;
+        for (target, ids) in &deleted {
+            if cfg.tables[t].fields[f].field().table.as_deref() != Some(target.as_str()) {
+                continue;
+            }
+            for id in ids {
+                for r in fetch(conn, cfg, t, Filter::Link(f, Some(*id)), None)? {
+                    if !seen.get(t).is_some_and(|s| s.contains(&r.id)) {
+                        count += 1;
+                    }
+                }
+            }
+        }
+        if count > 0 {
+            unlinked.push((t.to_string(), f.to_string(), count));
+        }
+    }
+    Ok(DeletePlan { deleted, unlinked })
+}
+
+/// Deletes a record, its children (recursively) and clears the relations
+/// pointing to them, in one transaction. Done here rather than relying on
+/// SQLite foreign keys, which columns added by ALTER TABLE do not have.
+pub fn delete(conn: &Connection, cfg: &App, table: &str, id: i64) -> Result<()> {
+    let plan = delete_plan(conn, cfg, table, id)?;
+    let tx = conn.unchecked_transaction()?;
+    for (target, ids) in &plan.deleted {
+        for (t, f) in cfg.relations_to(target) {
+            for id in ids {
+                tx.execute(&format!("UPDATE \"{}\" SET \"{f}\" = NULL WHERE \"{f}\" = ?", cfg.sql(t)), [id])?;
+            }
+        }
+    }
+    for (t, ids) in plan.deleted.iter().rev() {
+        for id in ids {
+            tx.execute(&format!("DELETE FROM \"{}\" WHERE id = ?", cfg.sql(t)), [id])?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 fn parse_value(kind: FieldType, raw: &str) -> Result<Value, String> {
@@ -365,7 +558,81 @@ pub fn count_by(conn: &Connection, cfg: &App, table: &str, col: &str) -> Result<
 
 #[cfg(test)]
 mod tests {
-    use super::parse_url;
+    use super::*;
+
+    fn app() -> (Connection, crate::config::Config) {
+        let yaml = r#"
+database: ":memory:"
+apps:
+  t:
+    tables:
+      site: { fields: { name: string } }
+      year: { fields: { y: number } }
+      event:
+        parent: site
+        fields: { title: string, year: { type: relation, table: year } }
+      person:
+        parent: person
+        fields: { name: string }
+"#;
+        let mut cfg: crate::config::Config = serde_yaml::from_str(yaml).unwrap();
+        cfg.finish_load().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        sync_schema(&conn, &cfg.apps["t"]).unwrap();
+        (conn, cfg)
+    }
+
+    fn form(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    fn count(conn: &Connection, table: &str) -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM t_{table}"), [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn delete_cascades_children_and_clears_relations() {
+        let (conn, cfg) = app();
+        let a = &cfg.apps["t"];
+        let lyon = insert(&conn, a, "site", None, &form(&[("name", "Lyon")])).unwrap();
+        let paris = insert(&conn, a, "site", None, &form(&[("name", "Paris")])).unwrap();
+        let y = insert(&conn, a, "year", None, &form(&[("y", "2026")])).unwrap();
+        insert(&conn, a, "event", Some(lyon), &form(&[("title", "A"), ("year", &y.to_string())])).unwrap();
+        let b = insert(&conn, a, "event", Some(paris), &form(&[("title", "B"), ("year", &y.to_string())])).unwrap();
+
+        let plan = delete_plan(&conn, a, "site", lyon).unwrap();
+        assert_eq!(plan.deleted, vec![("site".to_string(), vec![lyon]), ("event".to_string(), vec![1])]);
+        delete(&conn, a, "site", lyon).unwrap();
+        assert_eq!((count(&conn, "site"), count(&conn, "event")), (1, 1));
+
+        // Deleting the year keeps event B, without its year.
+        let plan = delete_plan(&conn, a, "year", y).unwrap();
+        assert_eq!(plan.unlinked, vec![("event".to_string(), "year".to_string(), 1)]);
+        delete(&conn, a, "year", y).unwrap();
+        assert_eq!(get(&conn, a, "event", b).unwrap().unwrap().values[1], Value::Null);
+    }
+
+    #[test]
+    fn recursive_delete_link_and_cycles() {
+        let (conn, cfg) = app();
+        let a = &cfg.apps["t"];
+        let jean = insert(&conn, a, "person", None, &form(&[("name", "Jean")])).unwrap();
+        let pierre = insert(&conn, a, "person", Some(jean), &form(&[("name", "Pierre")])).unwrap();
+        let julien = insert(&conn, a, "person", Some(pierre), &form(&[("name", "Julien")])).unwrap();
+        let other = insert(&conn, a, "person", None, &form(&[("name", "Other")])).unwrap();
+
+        // No cycles, through edit or link.
+        assert!(update(&conn, a, "person", jean, Some(julien), &form(&[("name", "Jean")])).is_err());
+        assert!(set_link(&conn, a, "person", jean, "parent_id", Some(jean)).is_err());
+        // Unlink makes a root, link attaches elsewhere.
+        set_link(&conn, a, "person", pierre, "parent_id", None).unwrap();
+        set_link(&conn, a, "person", pierre, "parent_id", Some(other)).unwrap();
+        // An event must keep its site: neither unlink nor link through parent_id.
+        assert!(!link_optional(a, "event", "parent_id") && !link_assignable(a, "event", "parent_id"));
+
+        delete(&conn, a, "person", other).unwrap();
+        assert_eq!(count(&conn, "person"), 1); // Other, Pierre and Julien are gone
+    }
 
     #[test]
     fn urls() {

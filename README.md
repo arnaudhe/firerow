@@ -251,6 +251,23 @@ La fiche d'une ligne affiche ses champs en grille libellé / valeur, puis une
 table par lien entrant : les enfants (`parent`) et les lignes qui la
 référencent via un champ `relation`.
 
+### Modifier, supprimer, lier
+
+Ces actions se font depuis la fiche d'une ligne (page, modale ou panneau d'une
+vue `split`) :
+
+- **Edit** ouvre le formulaire pré-rempli, parent compris (impossible de placer
+  une ligne d'une table récursive sous elle-même ou sous un descendant).
+- **Delete** demande confirmation en annonçant les conséquences : les enfants
+  (via `parent`, récursivement) sont supprimés avec la ligne ; les lignes qui
+  la référencent via une `relation` sont gardées, sans ce lien. Le tout dans
+  une transaction.
+- Dans les tables de la fiche, **Link** rattache une ligne existante (champ
+  `relation`, ou parent d'une table récursive) et **×** (au survol) défait le
+  lien quand il est facultatif : relation non obligatoire, ou parent d'une
+  table récursive (la ligne devient une racine). Un enfant d'une table non
+  récursive ne se délie pas : il se supprime ou change de parent via Edit.
+
 Dans les vues, la fiche s'ouvre dans une fenêtre modale (clic sur une ligne de
 table, un lien vers une ligne, un nœud d'arbre, la flèche ↗ ou la dernière
 colonne d'une vue colonnes). Les liens de la modale y restent ; l'URL de la page garde
