@@ -109,6 +109,12 @@ apps:
         path: [site, role, user]
         fields: { user: [access, email] }
 
+      venues:
+        title: Venues
+        type: details             # every row on the left, the selected record on the right
+        table: site
+        fields: [city, website]
+
       events:
         title: All events
         type: list
@@ -140,6 +146,12 @@ apps:
         path: [person]            # recursive table: the tree goes as deep as the data
         fields: { person: [birth] }
         max_depth: 20
+
+      people:
+        title: People
+        type: details
+        table: person
+        fields: [birth]
 
       genealogy:
         title: Genealogy (columns)

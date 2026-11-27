@@ -382,6 +382,7 @@ table.grid tbody tr:hover td { background:var(--bg); }
 table.grid .num { text-align:right; font-variant-numeric:tabular-nums; }
 table.grid td.first a { color:var(--fg); font-weight:600; }
 a.ext { white-space:nowrap; }
+dl.record a.ext { white-space:normal; overflow-wrap:anywhere; }
 .ext { overflow-wrap:anywhere; }
 table.grid tbody tr:hover td.first a { color:var(--accent); }
 .tempty { padding:1.6rem 1rem; text-align:center; color:var(--muted); font-style:italic; }
@@ -409,6 +410,18 @@ button.modal-close { background:none; border:0; color:var(--muted); font-size:1.
 button.modal-close:hover { background:var(--bg); color:var(--fg); }
 .modal-body { overflow:auto; padding:1.2rem 1.4rem .4rem; }
 .modal-body dl.record { margin-top:1rem; }
+/* details view */
+.details-view { display:grid; grid-template-columns:minmax(260px, 320px) 1fr; gap:1.6rem; align-items:start; }
+.details-list { position:sticky; top:1rem; }
+.details-list .col { display:flex; flex-direction:column; max-height:calc(100vh - 2rem); }
+.details-list ul.items { overflow-y:auto; flex:1; min-height:0; }
+.details-pane { min-width:0; }
+.details-pane > .crumbs { margin-top:.2rem; }
+@media (max-width: 760px) {
+  .details-view { grid-template-columns:1fr; }
+  .details-list { position:static; }
+  .details-list .col { max-height:50vh; }
+}
 "#;
 
 /// A filter box is shown on tables and columns with more rows than this.
@@ -1050,6 +1063,7 @@ fn view_kind_name(k: &ViewKind) -> &'static str {
         ViewKind::List { .. } => "list",
         ViewKind::Columns { .. } => "columns",
         ViewKind::Tree { .. } => "tree",
+        ViewKind::Details { .. } => "details",
     }
 }
 
@@ -1076,6 +1090,9 @@ async fn view_page(
         ViewKind::Columns { path, fields } => {
             let steps = cfg.resolve_path(path)?;
             columns_view(cfg, &conn, &name, &steps, fields, q.sel.as_deref())?
+        }
+        ViewKind::Details { table, fields } => {
+            details_view(cfg, &conn, &name, table, fields, q.sel.as_deref(), q.error.as_deref().filter(|_| q.open.is_none()))?
         }
         ViewKind::Tree { path, fields, max_depth } => {
             let steps = cfg.resolve_path(path)?;
@@ -1202,53 +1219,97 @@ fn columns_view(
     let mut rendered = vec![];
     for (i, c) in cols.iter().enumerate() {
         let table = &c.step.table;
-        let t = &cfg.tables[table];
-        let rels = db::relation_labels(conn, cfg, table)?;
-        let shown: Vec<&String> = fields.get(table).map(|f| f.iter().collect()).unwrap_or_default();
         // Number of rows each item leads to in the next column.
         let next = step_at(cfg, steps, i + 1);
         let counts = match &next {
             Some(n) => db::count_by(conn, cfg, &n.table, n.link.as_deref().unwrap_or("parent_id"))?,
             None => HashMap::new(),
         };
-        rendered.push(html! {
-            div.col data-key={ (cfg.name) ":" (view) ":" (table) } {
-                div.col-head {
-                    div {
-                        @let (title, via) = step_label(cfg, &c.step);
-                        span.col-title { (title) }
-                        span.pill { (c.rows.len()) }
-                        @if let Some(v) = via { div.col-via { "via " (v) } }
-                    }
-                    details.fieldmenu {
-                        summary title="Fields to show" { (PreEscaped(ICON_SLIDERS)) }
-                        div.chips {
-                            @for (name, def) in &t.fields {
-                                label.chip {
-                                    input type="checkbox" value=(name) checked[shown.contains(&name)];
-                                    span { (def.field().label.unwrap_or_else(|| name.clone())) }
-                                }
+        let (title, via) = step_label(cfg, &c.step);
+        let has_next = next.is_some();
+        rendered.push(item_column(cfg, conn, ItemColumn {
+            key: format!("{}:{view}:{table}", cfg.name),
+            title,
+            via,
+            table,
+            rows: &c.rows,
+            selected: c.selected.filter(|_| has_next),
+            // With a next column, an item selects; in the last one, it opens its details.
+            href: &|r: &Row| match has_next {
+                true => format!("{}/v/{view}?sel={}{}", cfg.base, c.link_prefix, r.id),
+                false => format!("{}/t/{table}/{}", cfg.base, r.id),
+            },
+            chevron: has_next,
+            counts,
+            open_button: true,
+            shown: fields.get(table).map(|f| f.iter().collect()).unwrap_or_default(),
+            form: create_form(cfg, conn, table, &c.fixed, &c.here)?,
+        })?);
+    }
+    Ok(html! {
+        div.columns {
+            @for c in rendered { (c) }
+        }
+    })
+}
+
+/// A column of items (columns and details views).
+struct ItemColumn<'a> {
+    /// Key under which the viewer's field choice is remembered.
+    key: String,
+    title: String,
+    via: Option<String>,
+    table: &'a str,
+    rows: &'a [Row],
+    selected: Option<i64>,
+    href: &'a dyn Fn(&Row) -> String,
+    chevron: bool,
+    /// Number of child rows per item.
+    counts: HashMap<i64, i64>,
+    /// Arrow button opening the record in the modal.
+    open_button: bool,
+    /// Fields shown under each item by default.
+    shown: Vec<&'a String>,
+    form: Markup,
+}
+
+fn item_column(cfg: &App, conn: &Connection, c: ItemColumn) -> Result<Markup, AppError> {
+    let table = c.table;
+    let t = &cfg.tables[table];
+    let rels = db::relation_labels(conn, cfg, table)?;
+    let shown = &c.shown;
+    Ok(html! {
+        div.col data-key=(c.key) {
+            div.col-head {
+                div {
+                    span.col-title { (c.title) }
+                    span.pill { (c.rows.len()) }
+                    @if let Some(v) = &c.via { div.col-via { "via " (v) } }
+                }
+                details.fieldmenu {
+                    summary title="Fields to show" { (PreEscaped(ICON_SLIDERS)) }
+                    div.chips {
+                        @for (name, def) in &t.fields {
+                            label.chip {
+                                input type="checkbox" value=(name) checked[shown.contains(&name)];
+                                span { (def.field().label.unwrap_or_else(|| name.clone())) }
                             }
                         }
                     }
                 }
-                @if c.rows.len() > FILTER_MIN_ROWS {
-                    input.filter type="search" placeholder="Filter…" aria-label="Filter";
-                }
-                @if c.rows.is_empty() { div.empty { "Nothing here yet" } }
-                ul.items {
-                    @for r in &c.rows {
-                        @let record = format!("{}/t/{table}/{}", cfg.base, r.id);
-                        // With a next column, an item selects; in the last one, it opens its details.
-                        @let href = match next {
-                            Some(_) => format!("{}/v/{view}?sel={}{}", cfg.base, c.link_prefix, r.id),
-                            None => record.clone(),
-                        };
-                        li.item.sel[c.selected == Some(r.id) && next.is_some()] { a.card-item href=(href) {
+            }
+            @if c.rows.len() > FILTER_MIN_ROWS {
+                input.filter type="search" placeholder="Filter…" aria-label="Filter";
+            }
+            @if c.rows.is_empty() { div.empty { "Nothing here yet" } }
+            ul.items {
+                @for r in c.rows {
+                    li.item.sel[c.selected == Some(r.id)] {
+                        a.card-item href=((c.href)(r)) {
                             div.item-top {
                                 span.item-label { (db::label(t, r)) }
-                                @if let Some(n) = counts.get(&r.id) { span.pill { (n) } }
-                                @if next.is_some() { span.chev { "›" } }
+                                @if let Some(n) = c.counts.get(&r.id) { span.pill { (n) } }
+                                @if c.chevron { span.chev { "›" } }
                             }
                             div.item-meta {
                                 @for (fi, (name, def)) in t.fields.iter().enumerate() {
@@ -1264,17 +1325,61 @@ fn columns_view(
                                 }
                             }
                         }
-                        a.open href=(record) title="Open details" aria-label="Open details" { (PreEscaped(ICON_OPEN)) }
+                        @if c.open_button {
+                            a.open href={ (cfg.base) "/t/" (table) "/" (r.id) } title="Open details" aria-label="Open details" {
+                                (PreEscaped(ICON_OPEN))
+                            }
                         }
                     }
                 }
-                div.col-foot { (create_form(cfg, conn, table, &c.fixed, &c.here)?) }
             }
-        });
-    }
+            div.col-foot { (c.form) }
+        }
+    })
+}
+
+/// Master / detail: every row of a table on the left, the selected record on the right.
+fn details_view(
+    cfg: &App,
+    conn: &Connection,
+    view: &str,
+    table: &str,
+    fields: &[String],
+    sel: Option<&str>,
+    error: Option<&str>,
+) -> Result<Markup, AppError> {
+    let rows = db::fetch(conn, cfg, table, Filter::All, None)?;
+    let selected = sel
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|id| rows.iter().any(|r| r.id == *id))
+        .or_else(|| rows.first().map(|r| r.id));
+    let base_url = format!("{}/v/{view}", cfg.base);
+    let here = match selected {
+        Some(id) => format!("{base_url}?sel={id}"),
+        None => base_url.clone(),
+    };
+    let list = item_column(cfg, conn, ItemColumn {
+        key: format!("{}:{view}:{table}", cfg.name),
+        title: cfg.table_label(table).to_string(),
+        via: None,
+        table,
+        rows: &rows,
+        selected,
+        href: &|r: &Row| format!("{base_url}?sel={}", r.id),
+        chevron: false,
+        counts: HashMap::new(),
+        open_button: false,
+        shown: fields.iter().collect(),
+        form: create_form(cfg, conn, table, &vec![], &here)?,
+    })?;
+    let detail = match selected.and_then(|id| rows.iter().find(|r| r.id == id)) {
+        Some(row) => record_body(cfg, conn, table, row, &here, error)?,
+        None => html! { div.empty { "Nothing selected." } },
+    };
     Ok(html! {
-        div.columns {
-            @for c in rendered { (c) }
+        div.details-view {
+            div.details-list { (list) }
+            section.details-pane { (detail) }
         }
     })
 }
@@ -1342,6 +1447,60 @@ fn tree_level(
     Ok(html! { ul { @for i in items { (i) } } })
 }
 
+/// Content of a record (page, modal, details view): ancestors, fields and
+/// one table per link (children and rows pointing to it through a relation).
+fn record_body(
+    cfg: &App,
+    conn: &Connection,
+    table: &str,
+    row: &Row,
+    here: &str,
+    error: Option<&str>,
+) -> Result<Markup, AppError> {
+    // Walk up the parent chain (bounded, in case of cycles).
+    let mut crumbs = vec![];
+    let (mut cur_table, mut cur_parent) = (table.to_string(), row.parent_id);
+    while let (Some(pid), Some(ptable)) = (cur_parent, cfg.tables[&cur_table].parent.clone()) {
+        if crumbs.len() > 50 { break; }
+        let Some(p) = db::get(conn, cfg, &ptable, pid)? else { break };
+        crumbs.push((ptable.clone(), p.id, db::label(&cfg.tables[&ptable], &p)));
+        cur_parent = p.parent_id;
+        cur_table = ptable;
+    }
+    crumbs.reverse();
+
+    // (table, link column): children, then rows pointing here through a relation.
+    let mut links: Vec<(&str, &str)> = cfg.children_of(table).map(|c| (c, "parent_id")).collect();
+    links.extend(cfg.relations_to(table));
+    let mut sections = vec![];
+    for (child, col) in links {
+        let (name, via) = cfg.link_label(child, col);
+        let kids = db::fetch(conn, cfg, child, Filter::Link(col, Some(row.id)), None)?;
+        let fixed = vec![(col.to_string(), Some(row.id))];
+        let title = html! {
+            a.tlink href={ (cfg.base) "/t/" (child) } { (name) }
+            @if let Some(v) = &via { span.via { " via " (v) } }
+        };
+        let form = create_form(cfg, conn, child, &fixed, &here)?;
+        sections.push(table_card(cfg, conn, child, Some(title), &kids, None, Some(col), None, form)?);
+    }
+
+    let label = db::label(&cfg.tables[table], row);
+    Ok(html! {
+        div.crumbs {
+            a href={ (cfg.base) "/t/" (table) } { (cfg.table_label(&table)) }
+            @for (t, pid, l) in &crumbs { " › " a href={ (cfg.base) "/t/" (t) "/" (pid) } { (l) } }
+        }
+        div.record-head {
+            h1 { (label) }
+            span.pill { (cfg.table_label(&table)) " #" (row.id) }
+        }
+        @if let Some(e) = error { div.error { (e) } }
+        (record_fields(cfg, conn, table, row)?)
+        @for s in sections { (s) }
+    })
+}
+
 /// Record detail: ancestors, fields, children of every child table and
 /// rows of every table linked to this one through a relation field.
 async fn record_page(
@@ -1364,48 +1523,8 @@ async fn record_page(
         None => return_url(&uri),
     };
 
-    // Walk up the parent chain (bounded, in case of cycles).
-    let mut crumbs = vec![];
-    let (mut cur_table, mut cur_parent) = (table.clone(), row.parent_id);
-    while let (Some(pid), Some(ptable)) = (cur_parent, cfg.tables[&cur_table].parent.clone()) {
-        if crumbs.len() > 50 { break; }
-        let Some(p) = db::get(&conn, cfg, &ptable, pid)? else { break };
-        crumbs.push((ptable.clone(), p.id, db::label(&cfg.tables[&ptable], &p)));
-        cur_parent = p.parent_id;
-        cur_table = ptable;
-    }
-    crumbs.reverse();
-
-    // (table, link column): children, then rows pointing here through a relation.
-    let mut links: Vec<(&str, &str)> = cfg.children_of(&table).map(|c| (c, "parent_id")).collect();
-    links.extend(cfg.relations_to(&table));
-    let mut sections = vec![];
-    for (child, col) in links {
-        let (name, via) = cfg.link_label(child, col);
-        let kids = db::fetch(&conn, cfg, child, Filter::Link(col, Some(id)), None)?;
-        let fixed = vec![(col.to_string(), Some(id))];
-        let title = html! {
-            a.tlink href={ (cfg.base) "/t/" (child) } { (name) }
-            @if let Some(v) = &via { span.via { " via " (v) } }
-        };
-        let form = create_form(cfg, &conn, child, &fixed, &here)?;
-        sections.push(table_card(cfg, &conn, child, Some(title), &kids, None, Some(col), None, form)?);
-    }
-
+    let body = record_body(cfg, &conn, &table, &row, &here, q.error.as_deref())?;
     let label = db::label(&cfg.tables[&table], &row);
-    let body = html! {
-        div.crumbs {
-            a href={ (cfg.base) "/t/" (table) } { (cfg.table_label(&table)) }
-            @for (t, pid, l) in &crumbs { " › " a href={ (cfg.base) "/t/" (t) "/" (pid) } { (l) } }
-        }
-        div.record-head {
-            h1 { (label) }
-            span.pill { (cfg.table_label(&table)) " #" (row.id) }
-        }
-        @if let Some(e) = &q.error { div.error { (e) } }
-        (record_fields(cfg, &conn, &table, &row)?)
-        @for s in sections { (s) }
-    };
     if partial {
         return Ok(body.into_response());
     }

@@ -197,6 +197,7 @@ colonnes manquantes sont créées (rien n'est jamais supprimé).
 |-----------|-------------|
 | `list`    | tableau de toutes les lignes d'une table (`columns`, `sort`, `desc` optionnels) |
 | `columns` | colonnes de navigation (style Finder) le long de `path`. Si la dernière table est récursive, les colonnes continuent. |
+| `details` | liste de toutes les lignes d'une `table` à gauche (`fields` optionnels sous chaque ligne, filtre, bouton Create) et fiche complète de la ligne sélectionnée à droite |
 | `tree`    | arbre imbriqué le long de `path`, avec récursion de la dernière table jusqu'à `max_depth` |
 
 Pour `columns` et `tree`, `fields: { <table>: [champs…] }` choisit les champs
