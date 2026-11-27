@@ -125,6 +125,14 @@ org:                                  # application
 `_id` donne un nom à une ligne (unique dans l'application) ; `_parent` et les
 champs `relation` désignent une ligne par ce nom, qui doit être défini avant.
 
+Pour partir d'un CSV, `examples/csv2seed.py` produit ce format (en-têtes =
+champs, `--id-column` / `--parent-column` pour `_id` / `_parent`, `--rename`,
+`--skip`) :
+
+```bash
+python3 examples/csv2seed.py sites.csv --app org --table site --id-column code > seed.yaml
+```
+
 ### Applications
 
 Chaque application regroupe ses propres tables et vues : une relation, un
