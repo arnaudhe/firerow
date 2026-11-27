@@ -320,17 +320,37 @@ a.card-item:focus-visible, a.open:focus-visible { outline:2px solid var(--accent
          border:1px solid color-mix(in srgb, var(--c) 35%, transparent); }
 .col .empty { padding:.8rem; color:var(--muted); font-style:italic; text-align:center; }
 .tree .tmeta { margin-left:.5rem; font-size:.85rem; color:var(--muted); }
-.col form { border-top:1px solid var(--line); }
 .tree ul { list-style:none; padding-left:1.1rem; margin:.2rem 0; border-left:1px dashed var(--line); }
 .tree > ul { padding-left:0; border:0; }
 .tree li { margin:.15rem 0; }
 .tree .kind { font-size:.75rem; color:var(--muted); margin-left:.3rem; }
 .tree .via { font-size:.75rem; color:var(--muted); margin-left:.3rem; font-style:italic; }
 h2 .via { font-weight:400; font-size:.85rem; color:var(--muted); }
-details.add { margin:.3rem 0; }
-details.add summary { cursor:pointer; color:var(--accent); font-size:.9rem; padding:.3rem .7rem; }
-form.create { display:grid; gap:.4rem; padding:.5rem .7rem .7rem; max-width:420px; }
-form.create label { display:grid; gap:.15rem; font-size:.85rem; color:var(--muted); }
+button.create-btn { display:inline-flex; align-items:center; gap:.35rem; font-size:.88rem; font-weight:600;
+       padding:.38rem .8rem; border-radius:8px; white-space:nowrap; }
+button.create-btn:hover { filter:brightness(1.08); }
+button.create-btn:focus-visible, .fm-foot button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+button.secondary { background:var(--card); border-color:var(--line); color:var(--fg); }
+button.secondary:hover { background:var(--bg); }
+.col-foot { border-top:1px solid var(--line); padding:.6rem .8rem; }
+.tree-foot { margin-top:1rem; }
+.tcard-actions { display:flex; align-items:center; gap:.6rem; flex-wrap:wrap; }
+dialog.form-modal { width:min(520px, 94vw); max-height:90vh; padding:0; border:1px solid var(--line);
+       border-radius:14px; background:var(--card); color:var(--fg); box-shadow:0 24px 60px rgba(0,0,0,.25); }
+dialog.form-modal::backdrop { background:rgba(20,20,25,.45); backdrop-filter:blur(2px); }
+dialog.form-modal[open] { animation:pop .14s ease-out; }
+form.create { display:flex; flex-direction:column; max-height:90vh; }
+.fm-head { display:flex; justify-content:space-between; align-items:flex-start; gap:1rem;
+           padding:1rem 1.2rem .8rem; border-bottom:1px solid var(--line); }
+.fm-head h2 { margin:.1rem 0 0; font-size:1.15rem; }
+.fm-eyebrow { font-size:.72rem; font-weight:650; text-transform:uppercase; letter-spacing:.05em; color:var(--accent); }
+.fm-body { display:grid; gap:.85rem; padding:1rem 1.2rem; overflow:auto; }
+.fm-body label { display:grid; gap:.3rem; font-size:.85rem; font-weight:550; color:var(--muted); }
+.fm-body input, .fm-body select { padding:.5rem .6rem; border-radius:8px; font-size:.95rem; }
+.fm-body input:focus, .fm-body select:focus { outline:2px solid var(--accent); outline-offset:-1px; border-color:transparent; }
+.fm-foot { display:flex; justify-content:flex-end; gap:.6rem; padding:.8rem 1.2rem; border-top:1px solid var(--line);
+           background:var(--bg); }
+.fm-foot button { padding:.45rem 1rem; border-radius:8px; font-weight:600; }
 input, select, button { font:inherit; padding:.35rem .45rem; border:1px solid var(--line);
          border-radius:5px; background:var(--bg); color:var(--fg); }
 button { background:var(--accent); border-color:var(--accent); color:var(--on-accent); cursor:pointer; }
@@ -365,7 +385,6 @@ a.ext { white-space:nowrap; }
 .ext { overflow-wrap:anywhere; }
 table.grid tbody tr:hover td.first a { color:var(--accent); }
 .tempty { padding:1.6rem 1rem; text-align:center; color:var(--muted); font-style:italic; }
-.tcard-foot { border-top:1px solid var(--line); padding:.15rem .3rem; }
 /* record fields */
 .record-head { display:flex; align-items:center; gap:.8rem; flex-wrap:wrap; margin-bottom:.4rem; }
 .record-head h1 { margin:0; }
@@ -394,6 +413,8 @@ button.modal-close:hover { background:var(--bg); color:var(--fg); }
 
 /// A filter box is shown on tables and columns with more rows than this.
 const FILTER_MIN_ROWS: usize = 5;
+
+const ICON_PLUS: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>"#;
 
 const ICON_OPEN: &str = r#"<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>"#;
 
@@ -518,6 +539,20 @@ if (dlg) {
     if (tr) location.href = tr.dataset.href;
   });
 }
+
+// Create forms open in a <dialog> through invoker commands
+// (`commandfor` / `command`); fallback for browsers without them.
+if (!('command' in HTMLButtonElement.prototype)) {
+  document.addEventListener('click', e => {
+    const b = e.target.closest('button[commandfor]');
+    if (!b) return;
+    const d = document.getElementById(b.getAttribute('commandfor'));
+    if (!d) return;
+    const c = b.getAttribute('command');
+    if (c === 'show-modal' && !d.open) d.showModal();
+    else if (c === 'close') d.close();
+  });
+}
 "#;
 
 /// Page skeleton: a top bar with the apps as tabs, then a bar with the views
@@ -621,11 +656,12 @@ fn row_select(
     target: &str,
     required: bool,
     empty_label: &str,
+    autofocus: bool,
 ) -> Result<Markup, AppError> {
     let rows = db::fetch(conn, cfg, target, Filter::All, None)?;
     let t = &cfg.tables[target];
     Ok(html! {
-        select name=(name) required[required] {
+        select name=(name) required[required] autofocus[autofocus] {
             @if !required { option value="" { (empty_label) } }
             @if required && rows.is_empty() { option value="" disabled selected { "(no " (cfg.table_label(target)) ")" } }
             @for r in &rows { option value=(r.id) { (db::label(t, r)) } }
@@ -649,10 +685,12 @@ fn create_form(
         (Some(ptable), None) => html! {
             label {
                 (cfg.parent_label(table))
-                (row_select(cfg, conn, "_parent", ptable, !t.is_recursive(table), "— none —")?)
+                (row_select(cfg, conn, "_parent", ptable, !t.is_recursive(table), "— none —", true)?)
             }
         },
     };
+    // The first visible control gets the focus when the form opens.
+    let mut first = !matches!((&t.parent, fixed_value(fixed, "parent_id")), (Some(_), None));
     let mut inputs = vec![];
     for (name, def) in &t.fields {
         let f = def.field();
@@ -660,16 +698,17 @@ fn create_form(
             inputs.push(html! { input type="hidden" name=(name) value=(hidden_value(v)); });
             continue;
         }
+        let focus = std::mem::replace(&mut first, false);
         let control = match (&f.table, f.kind) {
-            (Some(target), _) => row_select(cfg, conn, name, target, f.required, "—")?,
+            (Some(target), _) => row_select(cfg, conn, name, target, f.required, "—", focus)?,
             (None, FieldType::Enum) => html! {
-                select name=(name) required[f.required] {
+                select name=(name) required[f.required] autofocus[focus] {
                     @if !f.required { option value="" { "—" } }
                     @for o in f.options() { option value=(o.value) { (o.label) } }
                 }
             },
             (None, _) => html! {
-                input type=(input_type(f.kind)) name=(name) required[f.required]
+                input type=(input_type(f.kind)) name=(name) required[f.required] autofocus[focus]
                     step=[(f.kind == FieldType::Number).then_some("any")];
             },
         };
@@ -677,14 +716,32 @@ fn create_form(
             label { (f.label.as_deref().unwrap_or(name)) @if f.required { " *" } (control) }
         });
     }
+    // A "Create" button opening the form in a modal dialog (invoker commands,
+    // with a JS fallback for browsers without them).
+    static NEXT_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let id = format!("create-{}", NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     Ok(html! {
-        details.add {
-            summary { "+ Add " (cfg.table_label(table)) }
+        button.create-btn type="button" commandfor=(id) command="show-modal" {
+            (PreEscaped(ICON_PLUS)) "Create"
+        }
+        dialog.form-modal id=(id) aria-labelledby={ (id) "-title" } {
             form.create method="post" action={ (cfg.base) "/create/" (table) } {
-                input type="hidden" name="_return" value=(return_to);
-                (parent)
-                @for i in inputs { (i) }
-                button type="submit" { "Create" }
+                div.fm-head {
+                    div {
+                        div.fm-eyebrow { "New record" }
+                        h2 id={ (id) "-title" } { (cfg.table_label(table)) }
+                    }
+                    button.modal-close type="button" commandfor=(id) command="close" aria-label="Close" { "×" }
+                }
+                div.fm-body {
+                    input type="hidden" name="_return" value=(return_to);
+                    (parent)
+                    @for i in inputs { (i) }
+                }
+                div.fm-foot {
+                    button.secondary type="button" commandfor=(id) command="close" { "Cancel" }
+                    button type="submit" { "Create" }
+                }
             }
         }
     })
@@ -885,8 +942,11 @@ fn table_card(
                     @if let Some(title) = title { (title) }
                     span.pill { (rows.len()) }
                 }
-                @if rows.len() > FILTER_MIN_ROWS {
-                    input.tfilter type="search" placeholder="Filter…" aria-label="Filter rows";
+                div.tcard-actions {
+                    @if rows.len() > FILTER_MIN_ROWS {
+                        input.tfilter type="search" placeholder="Filter…" aria-label="Filter rows";
+                    }
+                    (form)
                 }
             }
             @if rows.is_empty() {
@@ -921,7 +981,6 @@ fn table_card(
                     }
                 }
             }
-            div.tcard-foot { (form) }
         }
     })
 }
@@ -1209,7 +1268,7 @@ fn columns_view(
                         }
                     }
                 }
-                (create_form(cfg, conn, table, &c.fixed, &c.here)?)
+                div.col-foot { (create_form(cfg, conn, table, &c.fixed, &c.here)?) }
             }
         });
     }
@@ -1235,7 +1294,7 @@ fn tree_view(
     let rows = db::fetch(conn, cfg, &root.table, filter, None)?;
     Ok(html! {
         div.tree { (tree_level(cfg, conn, steps, fields, 0, root, &rows, max_depth)?) }
-        (create_form(cfg, conn, &root.table, &fixed, here)?)
+        div.tree-foot { (create_form(cfg, conn, &root.table, &fixed, here)?) }
     })
 }
 

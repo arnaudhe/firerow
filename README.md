@@ -212,13 +212,14 @@ Chaque étape de `path` est liée à la précédente soit par `parent`, soit par
 un champ relation : `table` (lien détecté automatiquement s'il est unique)
 ou `table.champ` (relation explicite).
 
-Chaque vue propose un formulaire de création, le parent étant pré-rempli selon
+Chaque vue propose un bouton « Create » (couleur de l'application) qui ouvre le
+formulaire de création dans une fenêtre modale, le parent étant pré-rempli selon
 le contexte (sélection dans la colonne précédente) ou choisi dans une liste.
 
 Les tables (vues `list`, pages `/t/<table>` et enfants d'une fiche) sont
 affichées dans des cartes : colonnes triables d'un clic sur l'en-tête, filtre
-au-delà de 5 lignes, ligne entière cliquable vers la fiche, formulaire d'ajout
-en pied de carte. La première colonne est le libellé de la ligne (`display`).
+au-delà de 5 lignes, ligne entière cliquable vers la fiche, bouton « Create »
+dans l'en-tête de la carte. La première colonne est le libellé de la ligne (`display`).
 
 La fiche d'une ligne affiche ses champs en grille libellé / valeur, puis une
 table par lien entrant : les enfants (`parent`) et les lignes qui la
