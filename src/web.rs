@@ -337,7 +337,7 @@ button.secondary { background:var(--card); border-color:var(--line); color:var(-
 button.secondary:hover { background:var(--bg); }
 .col-foot { border-top:1px solid var(--line); padding:.6rem .8rem; }
 .tree-foot { margin-top:1rem; }
-.tcard-actions { display:flex; align-items:center; gap:.6rem; flex-wrap:wrap; }
+.tcard-actions { display:flex; align-items:center; justify-content:flex-end; gap:.6rem; flex:1 1 300px; min-width:0; }
 dialog.form-modal { width:min(520px, 94vw); max-height:90vh; padding:0; border:1px solid var(--line);
        border-radius:14px; background:var(--card); color:var(--fg); box-shadow:0 24px 60px rgba(0,0,0,.25); }
 dialog.form-modal::backdrop { background:rgba(20,20,25,.45); backdrop-filter:blur(2px); }
@@ -369,7 +369,8 @@ button { background:var(--accent); border-color:var(--accent); color:var(--on-ac
 .tcard-title .pill { margin-left:.5rem; }
 .tcard-title a.tlink { color:var(--fg); }
 .tcard-title .via { font-weight:400; font-size:.85rem; color:var(--muted); font-style:italic; margin-left:.3rem; }
-input.tfilter { width:min(240px, 100%); padding:.35rem .65rem; font-size:.88rem; border-radius:8px; }
+input.tfilter { flex:0 1 240px; min-width:0; width:auto; padding:.35rem .65rem; font-size:.88rem; border-radius:8px; }
+@media (max-width: 600px) { input.tfilter { flex-grow:1; } }
 .tscroll { overflow-x:auto; }
 table.grid { width:100%; border-collapse:separate; border-spacing:0; font-size:.92rem; }
 table.grid th { text-align:left; font-size:.72rem; font-weight:650; text-transform:uppercase; letter-spacing:.05em;
@@ -435,9 +436,6 @@ nav.group-tabs a.tab .pill { margin-left:.4rem; }
 form.group-select { margin:0 0 1.1rem; }
 form.group-select select { padding:.45rem .6rem; border-radius:8px; min-width:220px; }
 "#;
-
-/// A filter box is shown on tables and columns with more rows than this.
-const FILTER_MIN_ROWS: usize = 5;
 
 const ICON_PLUS: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>"#;
 
@@ -968,9 +966,7 @@ fn table_card(
                     span.pill { (rows.len()) }
                 }
                 div.tcard-actions {
-                    @if rows.len() > FILTER_MIN_ROWS {
-                        input.tfilter type="search" placeholder="Filter…" aria-label="Filter rows";
-                    }
+                    input.tfilter type="search" placeholder="Filter…" aria-label="Filter rows";
                     (form)
                 }
             }
@@ -1469,9 +1465,7 @@ fn item_column(cfg: &App, conn: &Connection, c: ItemColumn) -> Result<Markup, Ap
                     }
                 }
             }
-            @if c.rows.len() > FILTER_MIN_ROWS {
-                input.filter type="search" placeholder="Filter…" aria-label="Filter";
-            }
+            input.filter type="search" placeholder="Filter…" aria-label="Filter";
             @if c.rows.is_empty() { div.empty { "Nothing here yet" } }
             ul.items {
                 @for r in c.rows {
