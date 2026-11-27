@@ -1,0 +1,244 @@
+//! SQLite access: schema synchronisation, queries and inserts.
+
+use std::collections::HashMap;
+
+use anyhow::{Context, Result};
+use chrono::{NaiveDate, NaiveDateTime};
+use rusqlite::{Connection, params_from_iter, types::Value};
+
+use crate::config::{Config, FieldType, Table};
+
+/// One row of a configured table. `values` follow the order of the table fields.
+#[derive(Debug, Clone)]
+pub struct Row {
+    pub id: i64,
+    pub parent_id: Option<i64>,
+    pub values: Vec<Value>,
+}
+
+pub enum Filter {
+    All,
+    /// Rows whose parent is the given id (`None` = roots, `parent_id IS NULL`).
+    Parent(Option<i64>),
+    Id(i64),
+}
+
+fn sql_type(t: FieldType) -> &'static str {
+    match t {
+        FieldType::Number => "NUMERIC",
+        FieldType::String | FieldType::Date | FieldType::Datetime => "TEXT",
+    }
+}
+
+/// Creates missing tables and columns. Never drops anything.
+pub fn sync_schema(conn: &Connection, cfg: &Config) -> Result<()> {
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    for (name, table) in &cfg.tables {
+        let mut cols = vec!["id INTEGER PRIMARY KEY AUTOINCREMENT".to_string()];
+        if let Some(parent) = &table.parent {
+            cols.push(format!(
+                "parent_id INTEGER REFERENCES \"{parent}\"(id) ON DELETE CASCADE"
+            ));
+        }
+        for (field, def) in &table.fields {
+            cols.push(format!("\"{field}\" {}", sql_type(def.field().kind)));
+        }
+        conn.execute(&format!("CREATE TABLE IF NOT EXISTS \"{name}\" ({})", cols.join(", ")), [])
+            .with_context(|| format!("creating table {name}"))?;
+
+        // Add columns that appeared in the config since the table was created.
+        let existing: Vec<String> = conn
+            .prepare(&format!("PRAGMA table_info(\"{name}\")"))?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<Result<_, _>>()?;
+        if table.parent.is_some() && !existing.iter().any(|c| c == "parent_id") {
+            conn.execute(&format!("ALTER TABLE \"{name}\" ADD COLUMN parent_id INTEGER"), [])?;
+        }
+        for (field, def) in &table.fields {
+            if !existing.contains(field) {
+                conn.execute(
+                    &format!(
+                        "ALTER TABLE \"{name}\" ADD COLUMN \"{field}\" {}",
+                        sql_type(def.field().kind)
+                    ),
+                    [],
+                )
+                .with_context(|| format!("adding column {name}.{field}"))?;
+            }
+        }
+        if table.parent.is_some() {
+            conn.execute(
+                &format!("CREATE INDEX IF NOT EXISTS \"{name}_parent\" ON \"{name}\"(parent_id)"),
+                [],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub fn fetch(
+    conn: &Connection,
+    cfg: &Config,
+    table: &str,
+    filter: Filter,
+    sort: Option<(&str, bool)>,
+) -> Result<Vec<Row>> {
+    let t = &cfg.tables[table];
+    let has_parent = t.parent.is_some();
+    let mut cols = vec!["id".to_string()];
+    cols.push(if has_parent { "parent_id".into() } else { "NULL".into() });
+    cols.extend(t.fields.keys().map(|f| format!("\"{f}\"")));
+
+    let mut sql = format!("SELECT {} FROM \"{table}\"", cols.join(", "));
+    let mut args: Vec<Value> = vec![];
+    match filter {
+        Filter::All => {}
+        Filter::Id(id) => {
+            sql.push_str(" WHERE id = ?");
+            args.push(Value::Integer(id));
+        }
+        Filter::Parent(Some(pid)) if has_parent => {
+            sql.push_str(" WHERE parent_id = ?");
+            args.push(Value::Integer(pid));
+        }
+        Filter::Parent(None) if has_parent => sql.push_str(" WHERE parent_id IS NULL"),
+        Filter::Parent(_) => {}
+    }
+    let (sort_col, desc) = sort.unwrap_or(("id", false));
+    sql.push_str(&format!(
+        " ORDER BY \"{sort_col}\" {}, id",
+        if desc { "DESC" } else { "ASC" }
+    ));
+
+    let n = t.fields.len();
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt
+        .query_map(params_from_iter(args), |r| {
+            Ok(Row {
+                id: r.get(0)?,
+                parent_id: r.get(1)?,
+                values: (0..n).map(|i| r.get(i + 2)).collect::<Result<_, _>>()?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(rows)
+}
+
+pub fn get(conn: &Connection, cfg: &Config, table: &str, id: i64) -> Result<Option<Row>> {
+    Ok(fetch(conn, cfg, table, Filter::Id(id), None)?.into_iter().next())
+}
+
+/// Validates the submitted form values and inserts a row.
+/// Returns a user-facing error message on validation failure.
+pub fn insert(
+    conn: &Connection,
+    cfg: &Config,
+    table: &str,
+    parent_id: Option<i64>,
+    form: &HashMap<String, String>,
+) -> Result<i64, String> {
+    let t = &cfg.tables[table];
+    if t.parent.is_some() && parent_id.is_none() && !t.is_recursive(table) {
+        return Err(format!("a parent {} is required", cfg.table_label(t.parent.as_ref().unwrap())));
+    }
+    if let (Some(parent), Some(pid)) = (&t.parent, parent_id) {
+        if get(conn, cfg, parent, pid).map_err(|e| e.to_string())?.is_none() {
+            return Err(format!("parent #{pid} does not exist"));
+        }
+    }
+
+    let mut cols = vec![];
+    let mut args = vec![];
+    if t.parent.is_some() {
+        cols.push("parent_id".to_string());
+        args.push(parent_id.map_or(Value::Null, Value::Integer));
+    }
+    for (name, def) in &t.fields {
+        let f = def.field();
+        let label = f.label.as_deref().unwrap_or(name);
+        let raw = form.get(name).map(|s| s.trim()).unwrap_or("");
+        let value = parse_value(f.kind, raw).map_err(|e| format!("{label}: {e}"))?;
+        if f.required && value == Value::Null {
+            return Err(format!("{label} is required"));
+        }
+        cols.push(format!("\"{name}\""));
+        args.push(value);
+    }
+    let marks = vec!["?"; cols.len()].join(", ");
+    conn.execute(
+        &format!("INSERT INTO \"{table}\" ({}) VALUES ({marks})", cols.join(", ")),
+        params_from_iter(args),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(conn.last_insert_rowid())
+}
+
+fn parse_value(kind: FieldType, raw: &str) -> Result<Value, String> {
+    if raw.is_empty() {
+        return Ok(Value::Null);
+    }
+    match kind {
+        FieldType::String => Ok(Value::Text(raw.to_string())),
+        FieldType::Number => {
+            if let Ok(i) = raw.parse::<i64>() {
+                Ok(Value::Integer(i))
+            } else {
+                raw.parse::<f64>().map(Value::Real).map_err(|_| "not a number".into())
+            }
+        }
+        FieldType::Date => NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+            .map(|d| Value::Text(d.format("%Y-%m-%d").to_string()))
+            .map_err(|_| "expected a date YYYY-MM-DD".into()),
+        FieldType::Datetime => ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"]
+            .iter()
+            .find_map(|fmt| NaiveDateTime::parse_from_str(raw, fmt).ok())
+            .map(|d| Value::Text(d.format("%Y-%m-%d %H:%M:%S").to_string()))
+            .ok_or_else(|| "expected a datetime YYYY-MM-DD HH:MM".into()),
+    }
+}
+
+/// Formats a value for display.
+pub fn show(v: &Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::Integer(i) => i.to_string(),
+        Value::Real(f) => f.to_string(),
+        Value::Text(s) => s.clone(),
+        Value::Blob(b) => format!("<{} bytes>", b.len()),
+    }
+}
+
+/// Display label of a row, using the table `display` template.
+pub fn label(t: &Table, row: &Row) -> String {
+    let value_of = |name: &str| -> Option<String> {
+        t.fields.get_index_of(name).map(|i| show(&row.values[i]))
+    };
+    let out = match &t.display {
+        Some(tpl) => {
+            let mut out = String::new();
+            let mut rest = tpl.as_str();
+            while let Some(start) = rest.find('{') {
+                out.push_str(&rest[..start]);
+                let after = &rest[start + 1..];
+                match after.find('}') {
+                    Some(end) => {
+                        let key = &after[..end];
+                        match key {
+                            "id" => out.push_str(&row.id.to_string()),
+                            _ => out.push_str(&value_of(key).unwrap_or_default()),
+                        }
+                        rest = &after[end + 1..];
+                    }
+                    None => {
+                        out.push_str(&rest[start..]);
+                        rest = "";
+                    }
+                }
+            }
+            out.push_str(rest);
+            out
+        }
+        None => row.values.first().map(show).unwrap_or_default(),
+    };
+    if out.trim().is_empty() { format!("#{}", row.id) } else { out }
+}

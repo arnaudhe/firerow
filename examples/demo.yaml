@@ -1,0 +1,86 @@
+# Firerow demo configuration.
+title: Demo
+database: demo.db          # relative to this file
+server:
+  host: 127.0.0.1
+  port: 8080
+
+# Every table gets an implicit `id`. A table with `parent` also gets a
+# `parent_id` pointing to its parent; a table can be its own parent.
+tables:
+  site:
+    label: Sites
+    display: "{name} ({city})"
+    fields:
+      name: { type: string, required: true }
+      city: string
+
+  year:
+    label: Years
+    parent: site
+    display: "{year}"
+    fields:
+      year: { type: number, required: true }
+      budget: number
+
+  event:
+    label: Events
+    parent: year
+    display: "{title} — {starts_at}"
+    fields:
+      title: { type: string, required: true }
+      starts_at: { type: datetime, label: Starts at }
+      attendees: number
+
+  role:
+    label: Roles
+    parent: site
+    fields:
+      name: { type: string, required: true }
+
+  user:
+    label: Users
+    parent: role
+    display: "{first_name} {last_name}"
+    fields:
+      first_name: string
+      last_name: string
+      email: string
+
+  person:
+    label: People
+    parent: person            # recursive: person / child
+    display: "{name}"
+    fields:
+      name: { type: string, required: true }
+      birth: { type: date, label: Birth date }
+
+views:
+  sites:
+    title: Sites › Years › Events
+    type: columns
+    path: [site, year, event]
+
+  staff:
+    title: Sites › Roles › Users
+    type: columns
+    path: [site, role, user]
+
+  family:
+    title: Family tree
+    type: tree
+    path: [person]            # recursive table: the tree goes as deep as the data
+    max_depth: 20
+
+  genealogy:
+    title: Genealogy (columns)
+    type: columns
+    path: [person]
+
+  events:
+    title: All events
+    type: list
+    table: event
+    columns: [title, starts_at, attendees]
+    sort: starts_at
+    desc: true

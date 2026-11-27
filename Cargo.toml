@@ -1,0 +1,16 @@
+[package]
+name = "firerow"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+axum = "0.8"
+chrono = "0.4.45"
+indexmap = { version = "2", features = ["serde"] }
+maud = { version = "0.27.0", features = ["axum"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_yaml = "0.9"
+tokio = { version = "1", features = ["full"] }
+urlencoding = "2.1.3"
