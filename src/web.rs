@@ -374,12 +374,12 @@ dl.record dt { font-size:.72rem; font-weight:650; text-transform:uppercase; lett
 dl.record dd { margin:.25rem 0 0; font-size:1.02rem; overflow-wrap:anywhere; }
 dl.record dd.none { color:var(--muted); }
 /* record modal */
-dialog#record-modal { width:min(980px, 94vw); max-height:88vh; padding:0; border:1px solid var(--line);
+dialog#record-modal { width:min(1320px, 96vw); max-height:92vh; padding:0; border:1px solid var(--line);
        border-radius:14px; background:var(--bg); color:var(--fg); box-shadow:0 24px 60px rgba(0,0,0,.25); }
 dialog#record-modal::backdrop { background:rgba(20,20,25,.45); backdrop-filter:blur(2px); }
 dialog#record-modal[open] { display:flex; animation:pop .14s ease-out; }
 @keyframes pop { from { opacity:0; transform:translateY(8px) scale(.985); } }
-.modal-inner { display:flex; flex-direction:column; width:100%; max-height:88vh; }
+.modal-inner { display:flex; flex-direction:column; width:100%; max-height:92vh; }
 .modal-bar { display:flex; justify-content:flex-end; align-items:center; gap:1rem; padding:.5rem .7rem;
              border-bottom:1px solid var(--line); background:var(--card); }
 .modal-full { font-size:.88rem; }
@@ -389,6 +389,9 @@ button.modal-close:hover { background:var(--bg); color:var(--fg); }
 .modal-body { overflow:auto; padding:1.2rem 1.4rem .4rem; }
 .modal-body dl.record { margin-top:1rem; }
 "#;
+
+/// A filter box is shown on tables and columns with more rows than this.
+const FILTER_MIN_ROWS: usize = 5;
 
 const ICON_OPEN: &str = r#"<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>"#;
 
@@ -863,7 +866,7 @@ fn table_card(
                     @if let Some(title) = title { (title) }
                     span.pill { (rows.len()) }
                 }
-                @if rows.len() > 5 {
+                @if rows.len() > FILTER_MIN_ROWS {
                     input.tfilter type="search" placeholder="Filter…" aria-label="Filter rows";
                 }
             }
@@ -1151,7 +1154,7 @@ fn columns_view(
                         }
                     }
                 }
-                @if c.rows.len() > 6 {
+                @if c.rows.len() > FILTER_MIN_ROWS {
                     input.filter type="search" placeholder="Filter…" aria-label="Filter";
                 }
                 @if c.rows.is_empty() { div.empty { "Nothing here yet" } }

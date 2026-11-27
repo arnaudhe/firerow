@@ -201,7 +201,7 @@ modale. La flèche ↗ de chaque ligne (au survol) ouvre sa fiche, quelle que so
 la colonne. Chaque colonne
 a un bouton de réglage pour activer ou masquer des champs ; ce choix est
 mémorisé dans le navigateur. Les colonnes affichent aussi le nombre d'éléments
-enfants de chaque ligne et, au-delà de 6 lignes, un champ de filtre.
+enfants de chaque ligne et, au-delà de 5 lignes, un champ de filtre.
 
 Chaque étape de `path` est liée à la précédente soit par `parent`, soit par
 un champ relation : `table` (lien détecté automatiquement s'il est unique)
