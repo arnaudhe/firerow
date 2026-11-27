@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use chrono::{NaiveDate, NaiveDateTime};
 use rusqlite::{Connection, params_from_iter, types::Value};
 
-use crate::config::{Config, FieldType, Table};
+use crate::config::{Config, Field, FieldType, Table};
 
 /// One row of a configured table. `values` follow the order of the table fields.
 #[derive(Debug, Clone)]
@@ -16,17 +16,22 @@ pub struct Row {
     pub values: Vec<Value>,
 }
 
-pub enum Filter {
+pub enum Filter<'a> {
     All,
-    /// Rows whose parent is the given id (`None` = roots, `parent_id IS NULL`).
-    Parent(Option<i64>),
+    /// Rows whose link column (`parent_id` or a relation field) equals the
+    /// given id (`None` = `IS NULL`).
+    Link(&'a str, Option<i64>),
     Id(i64),
 }
 
-fn sql_type(t: FieldType) -> &'static str {
-    match t {
-        FieldType::Number => "NUMERIC",
-        FieldType::String | FieldType::Date | FieldType::Datetime => "TEXT",
+fn column_def(name: &str, f: &Field) -> String {
+    match f.kind {
+        FieldType::Number => format!("\"{name}\" NUMERIC"),
+        FieldType::String | FieldType::Date | FieldType::Datetime => format!("\"{name}\" TEXT"),
+        FieldType::Relation => format!(
+            "\"{name}\" INTEGER REFERENCES \"{}\"(id) ON DELETE SET NULL",
+            f.table.as_deref().unwrap_or_default()
+        ),
     }
 }
 
@@ -41,7 +46,7 @@ pub fn sync_schema(conn: &Connection, cfg: &Config) -> Result<()> {
             ));
         }
         for (field, def) in &table.fields {
-            cols.push(format!("\"{field}\" {}", sql_type(def.field().kind)));
+            cols.push(column_def(field, &def.field()));
         }
         conn.execute(&format!("CREATE TABLE IF NOT EXISTS \"{name}\" ({})", cols.join(", ")), [])
             .with_context(|| format!("creating table {name}"))?;
@@ -57,10 +62,7 @@ pub fn sync_schema(conn: &Connection, cfg: &Config) -> Result<()> {
         for (field, def) in &table.fields {
             if !existing.contains(field) {
                 conn.execute(
-                    &format!(
-                        "ALTER TABLE \"{name}\" ADD COLUMN \"{field}\" {}",
-                        sql_type(def.field().kind)
-                    ),
+                    &format!("ALTER TABLE \"{name}\" ADD COLUMN {}", column_def(field, &def.field())),
                     [],
                 )
                 .with_context(|| format!("adding column {name}.{field}"))?;
@@ -71,6 +73,14 @@ pub fn sync_schema(conn: &Connection, cfg: &Config) -> Result<()> {
                 &format!("CREATE INDEX IF NOT EXISTS \"{name}_parent\" ON \"{name}\"(parent_id)"),
                 [],
             )?;
+        }
+        for (field, def) in &table.fields {
+            if def.field().kind == FieldType::Relation {
+                conn.execute(
+                    &format!("CREATE INDEX IF NOT EXISTS \"{name}_{field}\" ON \"{name}\"(\"{field}\")"),
+                    [],
+                )?;
+            }
         }
     }
     Ok(())
@@ -97,12 +107,13 @@ pub fn fetch(
             sql.push_str(" WHERE id = ?");
             args.push(Value::Integer(id));
         }
-        Filter::Parent(Some(pid)) if has_parent => {
-            sql.push_str(" WHERE parent_id = ?");
-            args.push(Value::Integer(pid));
+        // `parent_id` on a table without parent: no filter.
+        Filter::Link("parent_id", _) if !has_parent => {}
+        Filter::Link(col, Some(id)) => {
+            sql.push_str(&format!(" WHERE \"{col}\" = ?"));
+            args.push(Value::Integer(id));
         }
-        Filter::Parent(None) if has_parent => sql.push_str(" WHERE parent_id IS NULL"),
-        Filter::Parent(_) => {}
+        Filter::Link(col, None) => sql.push_str(&format!(" WHERE \"{col}\" IS NULL")),
     }
     let (sort_col, desc) = sort.unwrap_or(("id", false));
     sql.push_str(&format!(
@@ -158,6 +169,11 @@ pub fn insert(
         let label = f.label.as_deref().unwrap_or(name);
         let raw = form.get(name).map(|s| s.trim()).unwrap_or("");
         let value = parse_value(f.kind, raw).map_err(|e| format!("{label}: {e}"))?;
+        if let (Some(target), Value::Integer(id)) = (&f.table, &value) {
+            if get(conn, cfg, target, *id).map_err(|e| e.to_string())?.is_none() {
+                return Err(format!("{label}: {} #{id} does not exist", cfg.table_label(target)));
+            }
+        }
         if f.required && value == Value::Null {
             return Err(format!("{label} is required"));
         }
@@ -179,6 +195,9 @@ fn parse_value(kind: FieldType, raw: &str) -> Result<Value, String> {
     }
     match kind {
         FieldType::String => Ok(Value::Text(raw.to_string())),
+        FieldType::Relation => {
+            raw.parse::<i64>().map(Value::Integer).map_err(|_| "invalid reference".into())
+        }
         FieldType::Number => {
             if let Ok(i) = raw.parse::<i64>() {
                 Ok(Value::Integer(i))
@@ -241,4 +260,23 @@ pub fn label(t: &Table, row: &Row) -> String {
         None => row.values.first().map(show).unwrap_or_default(),
     };
     if out.trim().is_empty() { format!("#{}", row.id) } else { out }
+}
+
+/// Labels of the rows referenced by the relation fields of a table:
+/// field index → (target table, id → label).
+pub type RelLabels = HashMap<usize, (String, HashMap<i64, String>)>;
+
+pub fn relation_labels(conn: &Connection, cfg: &Config, table: &str) -> Result<RelLabels> {
+    let mut out = RelLabels::new();
+    for (i, def) in cfg.tables[table].fields.values().enumerate() {
+        if let Some(target) = def.field().table {
+            let tt = &cfg.tables[&target];
+            let labels = fetch(conn, cfg, &target, Filter::All, None)?
+                .iter()
+                .map(|r| (r.id, label(tt, r)))
+                .collect();
+            out.insert(i, (target, labels));
+        }
+    }
+    Ok(out)
 }

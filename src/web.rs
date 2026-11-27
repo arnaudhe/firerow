@@ -13,8 +13,8 @@ use axum::{
 use maud::{DOCTYPE, Markup, PreEscaped, html};
 use rusqlite::Connection;
 
-use crate::config::{Config, FieldType, ViewKind};
-use crate::db::{self, Filter, Row};
+use crate::config::{Config, FieldType, Step, ViewKind};
+use crate::db::{self, Filter, RelLabels, Row};
 
 pub struct AppState {
     pub cfg: Config,
@@ -113,6 +113,8 @@ table.data th { font-size:.8rem; text-transform:uppercase; letter-spacing:.03em;
 .tree > ul { padding-left:0; border:0; }
 .tree li { margin:.15rem 0; }
 .tree .kind { font-size:.75rem; color:var(--muted); margin-left:.3rem; }
+.tree .via { font-size:.75rem; color:var(--muted); margin-left:.3rem; font-style:italic; }
+h2 .via { font-weight:400; font-size:.85rem; color:var(--muted); }
 details.add { margin:.3rem 0; }
 details.add summary { cursor:pointer; color:var(--accent); font-size:.9rem; padding:.3rem .7rem; }
 form.create { display:grid; gap:.4rem; padding:.5rem .7rem .7rem; max-width:420px; }
@@ -158,65 +160,89 @@ fn error_banner(q: &PageQuery) -> Markup {
 // ---------------------------------------------------------------------------
 // Forms
 
-#[derive(Clone, Copy)]
-enum ParentChoice {
-    /// Parent is known (or `None` = root of a recursive table).
-    Fixed(Option<i64>),
-    /// Let the user pick the parent in a drop-down.
-    Select,
+/// Link columns whose value is imposed by the context of a create form:
+/// `("parent_id", Some(3))`, `("year", Some(7))`, `("parent_id", None)` (root)…
+type Fixed = Vec<(String, Option<i64>)>;
+
+fn fixed_value(fixed: &Fixed, col: &str) -> Option<Option<i64>> {
+    fixed.iter().find(|(c, _)| c == col).map(|(_, v)| *v)
 }
 
 fn input_type(kind: FieldType) -> &'static str {
     match kind {
-        FieldType::String => "text",
+        FieldType::String | FieldType::Relation => "text",
         FieldType::Number => "number",
         FieldType::Date => "date",
         FieldType::Datetime => "datetime-local",
     }
 }
 
+/// Drop-down listing every row of `target`.
+fn row_select(
+    st: &AppState,
+    conn: &Connection,
+    name: &str,
+    target: &str,
+    required: bool,
+    empty_label: &str,
+) -> Result<Markup, AppError> {
+    let rows = db::fetch(conn, &st.cfg, target, Filter::All, None)?;
+    let t = &st.cfg.tables[target];
+    Ok(html! {
+        select name=(name) required[required] {
+            @if !required { option value="" { (empty_label) } }
+            @if required && rows.is_empty() { option value="" disabled selected { "(no " (st.cfg.table_label(target)) ")" } }
+            @for r in &rows { option value=(r.id) { (db::label(t, r)) } }
+        }
+    })
+}
+
 fn create_form(
     st: &AppState,
     conn: &Connection,
     table: &str,
-    parent: ParentChoice,
+    fixed: &Fixed,
     return_to: &str,
 ) -> Result<Markup, AppError> {
     let cfg = &st.cfg;
     let t = &cfg.tables[table];
-    let parent_select = match (&t.parent, &parent) {
-        (Some(ptable), ParentChoice::Select) => {
-            let rows = db::fetch(conn, cfg, ptable, Filter::All, None)?;
-            let pt = &cfg.tables[ptable];
-            Some(html! {
-                label {
-                    (cfg.table_label(ptable))
-                    select name="_parent" required[!t.is_recursive(table)] {
-                        @if t.is_recursive(table) { option value="" { "— none —" } }
-                        @for r in &rows { option value=(r.id) { (db::label(pt, r)) } }
-                    }
-                }
-            })
-        }
-        _ => None,
+    let hidden_value = |v: Option<i64>| v.map(|v| v.to_string()).unwrap_or_default();
+
+    let parent = match (&t.parent, fixed_value(fixed, "parent_id")) {
+        (None, _) => html! {},
+        (Some(_), Some(v)) => html! { input type="hidden" name="_parent" value=(hidden_value(v)); },
+        (Some(ptable), None) => html! {
+            label {
+                (cfg.table_label(ptable))
+                (row_select(st, conn, "_parent", ptable, !t.is_recursive(table), "— none —")?)
+            }
+        },
     };
+    let mut inputs = vec![];
+    for (name, def) in &t.fields {
+        let f = def.field();
+        if let Some(v) = fixed_value(fixed, name) {
+            inputs.push(html! { input type="hidden" name=(name) value=(hidden_value(v)); });
+            continue;
+        }
+        let control = match &f.table {
+            Some(target) => row_select(st, conn, name, target, f.required, "—")?,
+            None => html! {
+                input type=(input_type(f.kind)) name=(name) required[f.required]
+                    step=[(f.kind == FieldType::Number).then_some("any")];
+            },
+        };
+        inputs.push(html! {
+            label { (f.label.as_deref().unwrap_or(name)) @if f.required { " *" } (control) }
+        });
+    }
     Ok(html! {
         details.add {
             summary { "+ Add " (cfg.table_label(table)) }
             form.create method="post" action={ "/create/" (table) } {
                 input type="hidden" name="_return" value=(return_to);
-                @if let ParentChoice::Fixed(Some(pid)) = parent {
-                    input type="hidden" name="_parent" value=(pid);
-                }
-                @if let Some(sel) = parent_select { (sel) }
-                @for (name, def) in &t.fields {
-                    @let f = def.field();
-                    label {
-                        (f.label.as_deref().unwrap_or(name)) @if f.required { " *" }
-                        input type=(input_type(f.kind)) name=(name) required[f.required]
-                            step=[(f.kind == FieldType::Number).then_some("any")];
-                    }
-                }
+                (parent)
+                @for i in inputs { (i) }
                 button type="submit" { "Create" }
             }
         }
@@ -260,6 +286,37 @@ fn redirect_error(back: &str, msg: &str) -> Response {
 }
 
 // ---------------------------------------------------------------------------
+// Values
+
+/// A field value; relations are rendered as links to the referenced row.
+fn cell(row: &Row, i: usize, rels: &RelLabels) -> Markup {
+    let v = &row.values[i];
+    match (rels.get(&i), v) {
+        (Some((target, labels)), rusqlite::types::Value::Integer(id)) => html! {
+            a href={ "/t/" (target) "/" (id) } {
+                (labels.get(id).cloned().unwrap_or_else(|| format!("#{id}")))
+            }
+        },
+        _ => html! { (db::show(v)) },
+    }
+}
+
+fn fields_table(st: &AppState, conn: &Connection, table: &str, row: &Row) -> Result<Markup, AppError> {
+    let t = &st.cfg.tables[table];
+    let rels = db::relation_labels(conn, &st.cfg, table)?;
+    Ok(html! {
+        table.data {
+            @for (i, (name, def)) in t.fields.iter().enumerate() {
+                tr {
+                    th { (def.field().label.unwrap_or_else(|| name.clone())) }
+                    td { (cell(row, i, &rels)) }
+                }
+            }
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Pages
 
 async fn home(State(st): St) -> Page {
@@ -285,6 +342,9 @@ async fn home(State(st): St) -> Page {
                     div.muted {
                         (t.fields.len()) " fields"
                         @if let Some(p) = &t.parent { " · parent: " (cfg.table_label(p)) }
+                        @for (_, d) in t.fields.iter().filter(|(_, d)| d.field().table.is_some()) {
+                            " · → " (cfg.table_label(d.field().table.as_deref().unwrap()))
+                        }
                     }
                 }
             }
@@ -314,8 +374,14 @@ async fn view_page(State(st): St, Path(name): Path<String>, Query(q): Query<Page
             sort.as_deref().map(|s| (s, *desc)),
             &here,
         )?,
-        ViewKind::Columns { path } => columns_view(&st, &conn, &name, path, q.sel.as_deref())?,
-        ViewKind::Tree { path, max_depth } => tree_view(&st, &conn, path, *max_depth, &here)?,
+        ViewKind::Columns { path } => {
+            let steps = st.cfg.resolve_path(path)?;
+            columns_view(&st, &conn, &name, &steps, q.sel.as_deref())?
+        }
+        ViewKind::Tree { path, max_depth } => {
+            let steps = st.cfg.resolve_path(path)?;
+            tree_view(&st, &conn, &steps, *max_depth, &here)?
+        }
     };
     let title = view.title.as_deref().unwrap_or(&name);
     let body = html! { h1 { (title) } (error_banner(&q)) (content) };
@@ -345,6 +411,7 @@ fn list_view(
     let cfg = &st.cfg;
     let t = &cfg.tables[table];
     let rows = db::fetch(conn, cfg, table, Filter::All, sort)?;
+    let rels = db::relation_labels(conn, cfg, table)?;
     let shown: Vec<(usize, &str)> = match columns {
         Some(cols) => cols
             .iter()
@@ -353,10 +420,10 @@ fn list_view(
         None => t.fields.keys().enumerate().map(|(i, k)| (i, k.as_str())).collect(),
     };
     // Parent labels, resolved once.
-    let parents: HashMap<i64, (String, String)> = match &t.parent {
+    let parents: HashMap<i64, String> = match &t.parent {
         Some(p) => db::fetch(conn, cfg, p, Filter::All, None)?
             .iter()
-            .map(|r| (r.id, (p.clone(), db::label(&cfg.tables[p], r))))
+            .map(|r| (r.id, db::label(&cfg.tables[p], r)))
             .collect(),
         None => HashMap::new(),
     };
@@ -373,12 +440,12 @@ fn list_view(
                 @for r in &rows {
                     tr {
                         td { a href={ "/t/" (table) "/" (r.id) } { "#" (r.id) } }
-                        @if t.parent.is_some() {
-                            td { @if let Some((pid, (ptable, plabel))) = r.parent_id.and_then(|p| parents.get(&p).map(|v| (p, v))) {
+                        @if let Some(ptable) = &t.parent {
+                            td { @if let Some((pid, plabel)) = r.parent_id.and_then(|p| parents.get(&p).map(|l| (p, l))) {
                                 a href={ "/t/" (ptable) "/" (pid) } { (plabel) }
                             } }
                         }
-                        @for (i, _) in &shown { td { (db::show(&r.values[*i])) } }
+                        @for (i, _) in &shown { td { (cell(r, *i, &rels)) } }
                     }
                 }
                 @if rows.is_empty() {
@@ -386,30 +453,41 @@ fn list_view(
                 }
             }
         }
-        (create_form(st, conn, table, ParentChoice::Select, here)?)
+        (create_form(st, conn, table, &vec![], here)?)
     })
 }
 
-/// Table shown at column `i` of a path view, following recursion after the path ends.
-fn table_at(cfg: &Config, path: &[String], i: usize) -> Option<String> {
-    if let Some(t) = path.get(i) {
-        return Some(t.clone());
+/// Step at depth `i` of a path, following the recursion of the last step past its end.
+fn step_at(cfg: &Config, steps: &[Step], i: usize) -> Option<Step> {
+    if let Some(s) = steps.get(i) {
+        return Some(s.clone());
     }
-    let last = path.last()?;
-    cfg.tables[last].is_recursive(last).then(|| last.clone())
+    let col = cfg.recursion(steps)?;
+    Some(Step { table: steps.last()?.table.clone(), link: Some(col) })
 }
 
-/// Rows at the root of a path view.
-fn root_filter(cfg: &Config, table: &str) -> Filter {
-    if cfg.tables[table].is_recursive(table) { Filter::Parent(None) } else { Filter::All }
+/// Rows shown at the root of a path view, and the values imposed on new root rows:
+/// for a single recursive table, only rows without a parent.
+fn root_of<'a>(steps: &'a [Step], rec: &'a Option<String>) -> (Filter<'a>, Fixed) {
+    match rec {
+        Some(col) if steps.len() == 1 => (Filter::Link(col, None), vec![(col.clone(), None)]),
+        _ => (Filter::All, vec![]),
+    }
 }
 
-fn root_parent_choice(cfg: &Config, table: &str) -> ParentChoice {
-    let t = &cfg.tables[table];
-    match &t.parent {
-        None => ParentChoice::Fixed(None),
-        Some(_) if t.is_recursive(table) => ParentChoice::Fixed(None),
-        Some(_) => ParentChoice::Select,
+/// Filter and fixed values for the rows of `step` under the row `id` of the previous step.
+fn under(step: &Step, id: i64) -> (Filter<'_>, Fixed) {
+    let col = step.link.as_deref().unwrap_or("parent_id");
+    (Filter::Link(col, Some(id)), vec![(col.to_string(), Some(id))])
+}
+
+/// "via year" note when a step follows a relation field rather than the parent.
+fn via(cfg: &Config, step: &Step) -> Option<String> {
+    match step.link.as_deref() {
+        None | Some("parent_id") => None,
+        Some(f) => Some(
+            cfg.tables[&step.table].fields[f].field().label.unwrap_or_else(|| f.to_string()),
+        ),
     }
 }
 
@@ -418,7 +496,7 @@ fn columns_view(
     st: &AppState,
     conn: &Connection,
     view: &str,
-    path: &[String],
+    steps: &[Step],
     sel: Option<&str>,
 ) -> Result<Markup, AppError> {
     let cfg = &st.cfg;
@@ -427,50 +505,54 @@ fn columns_view(
         .split(',')
         .filter_map(|s| s.trim().parse().ok())
         .collect();
+    let rec = cfg.recursion(steps);
 
     struct Column {
-        table: String,
+        step: Step,
         rows: Vec<Row>,
         selected: Option<i64>,
-        parent: ParentChoice,
+        fixed: Fixed,
         link_prefix: String,
         here: String,
     }
     let mut cols: Vec<Column> = vec![];
     let mut prefix: Vec<i64> = vec![];
     let mut i = 0;
-    while let Some(table) = table_at(cfg, path, i) {
-        let (filter, parent) = match prefix.last() {
-            None => (root_filter(cfg, &table), root_parent_choice(cfg, &table)),
-            Some(&p) => (Filter::Parent(Some(p)), ParentChoice::Fixed(Some(p))),
+    while let Some(step) = step_at(cfg, steps, i) {
+        let (filter, fixed) = match prefix.last() {
+            None => root_of(steps, &rec),
+            Some(&p) => under(&step, p),
         };
-        let rows = db::fetch(conn, cfg, &table, filter, None)?;
+        let rows = db::fetch(conn, cfg, &step.table, filter, None)?;
         // Ignore stale selections that are not in this column.
         let selected = sel.get(i).copied().filter(|id| rows.iter().any(|r| r.id == *id));
         let joined = prefix.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
         let here = if joined.is_empty() { format!("/v/{view}") } else { format!("/v/{view}?sel={joined}") };
         let link_prefix = if joined.is_empty() { String::new() } else { format!("{joined},") };
-        cols.push(Column { table, rows, selected, parent, link_prefix, here });
+        cols.push(Column { step, rows, selected, fixed, link_prefix, here });
         match selected {
             Some(id) => prefix.push(id),
             None => break,
         }
         i += 1;
     }
-    // Detail of the deepest selection.
-    let detail = match cols.iter().rev().find_map(|c| c.selected.map(|id| (c.table.clone(), id))) {
-        Some((table, id)) => db::get(conn, cfg, &table, id)?.map(|r| (table, r)),
-        None => None,
+    // When the path ends on a selected row, show its fields in a last column.
+    let detail = match cols.last() {
+        Some(Column { step, selected: Some(id), .. }) => {
+            db::get(conn, cfg, &step.table, *id)?.map(|r| (step.table.clone(), r))
+        }
+        _ => None,
     };
-    // If the path ended on the selected item, it has no column after it: show its fields.
-    let detail = detail.filter(|_| cols.last().is_some_and(|c| c.selected.is_some()));
 
     let mut rendered = vec![];
     for c in &cols {
-        let t = &cfg.tables[&c.table];
+        let t = &cfg.tables[&c.step.table];
         rendered.push(html! {
             div.col {
-                h3 { (cfg.table_label(&c.table)) }
+                h3 {
+                    (cfg.table_label(&c.step.table))
+                    @if let Some(v) = via(cfg, &c.step) { " · via " (v) }
+                }
                 @if c.rows.is_empty() { div.empty { "empty" } }
                 ul {
                     @for r in &c.rows {
@@ -479,20 +561,24 @@ fn columns_view(
                         } }
                     }
                 }
-                (create_form(st, conn, &c.table, c.parent, &c.here)?)
+                (create_form(st, conn, &c.step.table, &c.fixed, &c.here)?)
             }
         });
     }
+    let detail = match &detail {
+        Some((table, row)) => Some(html! {
+            div.col {
+                h3 { (cfg.table_label(table)) " #" (row.id) }
+                (fields_table(st, conn, table, row)?)
+                div.empty { a href={ "/t/" (table) "/" (row.id) } { "Open record →" } }
+            }
+        }),
+        None => None,
+    };
     Ok(html! {
         div.columns {
             @for c in rendered { (c) }
-            @if let Some((table, row)) = &detail {
-                div.col {
-                    h3 { (cfg.table_label(table)) " #" (row.id) }
-                    (fields_table(cfg, table, row))
-                    div.empty { a href={ "/t/" (table) "/" (row.id) } { "Open record →" } }
-                }
-            }
+            @if let Some(d) = detail { (d) }
         }
     })
 }
@@ -501,44 +587,47 @@ fn columns_view(
 fn tree_view(
     st: &AppState,
     conn: &Connection,
-    path: &[String],
+    steps: &[Step],
     max_depth: usize,
     here: &str,
 ) -> Result<Markup, AppError> {
     let cfg = &st.cfg;
-    let root = &path[0];
-    let rows = db::fetch(conn, cfg, root, root_filter(cfg, root), None)?;
+    let rec = cfg.recursion(steps);
+    let (filter, fixed) = root_of(steps, &rec);
+    let root = &steps[0];
+    let rows = db::fetch(conn, cfg, &root.table, filter, None)?;
     Ok(html! {
-        div.tree { (tree_level(st, conn, path, 0, root, &rows, max_depth)?) }
-        (create_form(st, conn, root, root_parent_choice(cfg, root), here)?)
+        div.tree { (tree_level(st, conn, steps, 0, root, &rows, max_depth)?) }
+        (create_form(st, conn, &root.table, &fixed, here)?)
     })
 }
 
 fn tree_level(
     st: &AppState,
     conn: &Connection,
-    path: &[String],
+    steps: &[Step],
     depth: usize,
-    table: &str,
+    step: &Step,
     rows: &[Row],
     max_depth: usize,
 ) -> Result<Markup, AppError> {
     let cfg = &st.cfg;
-    let t = &cfg.tables[table];
-    let next = table_at(cfg, path, depth + 1);
+    let t = &cfg.tables[&step.table];
+    let next = step_at(cfg, steps, depth + 1);
     let mut items = vec![];
     for r in rows {
         let children = match (&next, depth + 1 < max_depth) {
-            (Some(nt), true) => {
-                let kids = db::fetch(conn, cfg, nt, Filter::Parent(Some(r.id)), None)?;
-                if kids.is_empty() { None } else { Some(tree_level(st, conn, path, depth + 1, nt, &kids, max_depth)?) }
+            (Some(ns), true) => {
+                let kids = db::fetch(conn, cfg, &ns.table, under(ns, r.id).0, None)?;
+                if kids.is_empty() { None } else { Some(tree_level(st, conn, steps, depth + 1, ns, &kids, max_depth)?) }
             }
             _ => None,
         };
         items.push(html! {
             li {
-                a href={ "/t/" (table) "/" (r.id) } { (db::label(t, r)) }
-                span.kind { (cfg.table_label(table)) }
+                a href={ "/t/" (step.table) "/" (r.id) } { (db::label(t, r)) }
+                span.kind { (cfg.table_label(&step.table)) }
+                @if let Some(v) = via(cfg, step) { span.via { "via " (v) } }
                 @if let Some(c) = children { (c) }
             }
         });
@@ -546,21 +635,8 @@ fn tree_level(
     Ok(html! { ul { @for i in items { (i) } } })
 }
 
-fn fields_table(cfg: &Config, table: &str, row: &Row) -> Markup {
-    let t = &cfg.tables[table];
-    html! {
-        table.data {
-            @for (i, (name, def)) in t.fields.iter().enumerate() {
-                tr {
-                    th { (def.field().label.unwrap_or_else(|| name.clone())) }
-                    td { (db::show(&row.values[i])) }
-                }
-            }
-        }
-    }
-}
-
-/// Record detail: ancestors, fields, children of every child table.
+/// Record detail: ancestors, fields, children of every child table and
+/// rows of every table linked to this one through a relation field.
 async fn record_page(
     State(st): St,
     Path((table, id)): Path<(String, i64)>,
@@ -587,17 +663,29 @@ async fn record_page(
     }
     crumbs.reverse();
 
+    // (table, link column, "via" label)
+    let mut links: Vec<(&str, &str, Option<String>)> =
+        cfg.children_of(&table).map(|c| (c, "parent_id", None)).collect();
+    for (t, f) in cfg.relations_to(&table) {
+        let label = cfg.tables[t].fields[f].field().label.unwrap_or_else(|| f.to_string());
+        links.push((t, f, Some(label)));
+    }
     let mut sections = vec![];
-    for child in cfg.children_of(&table) {
+    for (child, col, via) in links {
         let ct = &cfg.tables[child];
-        let kids = db::fetch(&conn, cfg, child, Filter::Parent(Some(id)), None)?;
+        let kids = db::fetch(&conn, cfg, child, Filter::Link(col, Some(id)), None)?;
+        let fixed = vec![(col.to_string(), Some(id))];
         sections.push(html! {
-            h2 { (cfg.table_label(child)) " " span.muted { "(" (kids.len()) ")" } }
+            h2 {
+                (cfg.table_label(child)) " "
+                @if let Some(v) = &via { span.via { "via " (v) " " } }
+                span.muted { "(" (kids.len()) ")" }
+            }
             @if kids.is_empty() { p.muted { "None." } }
             ul {
                 @for k in &kids { li { a href={ "/t/" (child) "/" (k.id) } { (db::label(ct, k)) } } }
             }
-            (create_form(&st, &conn, child, ParentChoice::Fixed(Some(id)), &here)?)
+            (create_form(&st, &conn, child, &fixed, &here)?)
         });
     }
 
@@ -609,7 +697,7 @@ async fn record_page(
         }
         h1 { (label) }
         (error_banner(&q))
-        (fields_table(cfg, &table, &row))
+        (fields_table(&st, &conn, &table, &row)?)
         @for s in sections { (s) }
     };
     Ok(layout(cfg, None, &label, body))

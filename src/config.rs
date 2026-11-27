@@ -81,12 +81,14 @@ pub struct Field {
     pub label: Option<String>,
     #[serde(default)]
     pub required: bool,
+    /// Target table of a `relation` field.
+    pub table: Option<String>,
 }
 
 impl FieldDef {
     pub fn field(&self) -> Field {
         match self {
-            FieldDef::Short(kind) => Field { kind: *kind, label: None, required: false },
+            FieldDef::Short(kind) => Field { kind: *kind, label: None, required: false, table: None },
             FieldDef::Full(f) => f.clone(),
         }
     }
@@ -99,6 +101,17 @@ pub enum FieldType {
     Number,
     Date,
     Datetime,
+    /// Reference to a row of another (or the same) table.
+    Relation,
+}
+
+/// One step of a `columns` / `tree` path, resolved against the schema.
+#[derive(Debug, Clone)]
+pub struct Step {
+    pub table: String,
+    /// Column of `table` pointing to the previous step's row:
+    /// `parent_id` or the name of a relation field. `None` for the first step.
+    pub link: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -159,6 +172,16 @@ fn check_ident(kind: &str, s: &str) -> Result<()> {
     Ok(())
 }
 
+impl Table {
+    /// Relation fields of this table pointing to `target`.
+    pub fn relations_to<'a>(&'a self, target: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        self.fields
+            .iter()
+            .filter(move |(_, d)| d.field().table.as_deref() == Some(target))
+            .map(|(n, _)| n.as_str())
+    }
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
@@ -185,10 +208,24 @@ impl Config {
             if table.fields.is_empty() {
                 bail!("table '{name}' has no fields");
             }
-            for field in table.fields.keys() {
+            for (field, def) in &table.fields {
                 check_ident("field", field)?;
                 if RESERVED.contains(&field.as_str()) {
                     bail!("table '{name}': field name '{field}' is reserved");
+                }
+                let f = def.field();
+                match (f.kind, &f.table) {
+                    (FieldType::Relation, None) => {
+                        bail!("table '{name}': relation field '{field}' needs a 'table'")
+                    }
+                    (FieldType::Relation, Some(t)) if !self.tables.contains_key(t) => {
+                        bail!("table '{name}': field '{field}' refers to unknown table '{t}'")
+                    }
+                    (FieldType::Relation, _) => {}
+                    (_, Some(_)) => {
+                        bail!("table '{name}': field '{field}': 'table' is only for relation fields")
+                    }
+                    _ => {}
                 }
             }
             if let Some(parent) = &table.parent {
@@ -199,24 +236,14 @@ impl Config {
         }
         for (vname, view) in &self.views {
             check_ident("view", vname)?;
-            let tables = view.kind.tables();
-            if tables.is_empty() {
-                bail!("view '{vname}': empty path");
-            }
-            for t in &tables {
-                if !self.tables.contains_key(*t) {
-                    bail!("view '{vname}': unknown table '{t}'");
+            match &view.kind {
+                ViewKind::Columns { path } | ViewKind::Tree { path, .. } => {
+                    self.resolve_path(path).with_context(|| format!("view '{vname}'"))?;
                 }
-            }
-            for pair in tables.windows(2) {
-                let child = &self.tables[pair[1]];
-                if child.parent.as_deref() != Some(pair[0]) {
-                    bail!(
-                        "view '{vname}': table '{}' is not a child of '{}'",
-                        pair[1],
-                        pair[0]
-                    );
+                ViewKind::List { table, .. } if !self.tables.contains_key(table) => {
+                    bail!("view '{vname}': unknown table '{table}'");
                 }
+                ViewKind::List { .. } => {}
             }
             if let ViewKind::List { table, columns, sort, .. } = &view.kind {
                 let t = &self.tables[table];
@@ -230,11 +257,70 @@ impl Config {
         Ok(())
     }
 
+    /// Resolves a view path. Each step is `table` (linked to the previous step
+    /// by `parent`, or by its only relation field to it) or `table.field`
+    /// (linked by that relation field).
+    pub fn resolve_path(&self, path: &[String]) -> Result<Vec<Step>> {
+        if path.is_empty() {
+            bail!("empty path");
+        }
+        let mut steps: Vec<Step> = vec![];
+        for raw in path {
+            let (table, field) = match raw.split_once('.') {
+                Some((t, f)) => (t, Some(f)),
+                None => (raw.as_str(), None),
+            };
+            let Some(t) = self.tables.get(table) else { bail!("unknown table '{table}'") };
+            let link = match (steps.last(), field) {
+                (None, None) => None,
+                (None, Some(_)) => bail!("'{raw}': the first step cannot have a link field"),
+                (Some(prev), Some(f)) => {
+                    let ok = t.fields.get(f).and_then(|d| d.field().table) == Some(prev.table.clone());
+                    if !ok {
+                        bail!("'{raw}': '{f}' is not a relation from '{table}' to '{}'", prev.table);
+                    }
+                    Some(f.to_string())
+                }
+                (Some(prev), None) => {
+                    if t.parent.as_deref() == Some(prev.table.as_str()) {
+                        Some("parent_id".to_string())
+                    } else {
+                        let rels: Vec<_> = t.relations_to(&prev.table).collect();
+                        match rels.as_slice() {
+                            [one] => Some(one.to_string()),
+                            [] => bail!("'{table}' is neither a child of nor related to '{}'", prev.table),
+                            _ => bail!("'{table}' has several relations to '{}': write '{table}.<field>'", prev.table),
+                        }
+                    }
+                }
+            };
+            steps.push(Step { table: table.to_string(), link });
+        }
+        Ok(steps)
+    }
+
+    /// Column through which the last step of a path continues recursively, if any:
+    /// the link of a step that points to its own table, or `parent_id` of a recursive table.
+    pub fn recursion(&self, steps: &[Step]) -> Option<String> {
+        let last = steps.last()?;
+        if steps.len() >= 2 && steps[steps.len() - 2].table == last.table {
+            return last.link.clone();
+        }
+        self.tables[&last.table].is_recursive(&last.table).then(|| "parent_id".to_string())
+    }
+
     pub fn table_label<'a>(&'a self, name: &'a str) -> &'a str {
         self.tables[name].label.as_deref().unwrap_or(name)
     }
 
     /// Tables whose parent is `name`.
+    /// `(table, field)` pairs of relation fields pointing to `name`.
+    pub fn relations_to<'a>(&'a self, name: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
+        self.tables
+            .iter()
+            .flat_map(move |(tn, t)| t.relations_to(name).map(move |f| (tn.as_str(), f)))
+    }
+
     pub fn children_of<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
         self.tables
             .iter()
