@@ -932,7 +932,7 @@ apps:
         fields:
           name: string
           parent_name: { lookup: parent.name }
-          grandparent: { lookup: parent.parent_name }
+          grandparent: { lookup: person.parent_name }   # the parent table's name works too
           label: { compute: "{name} (child of {parent_name})" }
 "#;
         // `kind_again` was only there to check the error below; drop it.

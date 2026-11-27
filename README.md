@@ -196,8 +196,8 @@ year:
     events:  { count: event }             # ici via la relation `year` des events
 ```
 
-- `lookup: <lien>.<champ>` reprend un champ de la ligne liée par `parent` ou
-  par un champ `relation` ; il prend le type du champ visé (badge d'un enum,
+- `lookup: <lien>.<champ>` reprend un champ de la ligne liée par `parent`
+  (ou le nom de la table parente : `site.city`) ou par un champ `relation` ; il prend le type du champ visé (badge d'un enum,
   lien d'une url…), `type` est donc inutile.
 - `count: <table>` compte les lignes liées, résolu comme une étape de `path`
   (`count: event.year` s'il y a plusieurs relations).

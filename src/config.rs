@@ -676,14 +676,27 @@ impl App {
                 let derived = match (&f.lookup, &f.count, &f.sum) {
                     (Some(l), _, _) => {
                         let (link, field) = l.split_once('.').ok_or_else(|| anyhow!("{}: write 'lookup: <link>.<field>'", ctx()))?;
-                        let (link_col, target) = if link == "parent" {
-                            let p = t.parent.clone().ok_or_else(|| anyhow!("{}: '{tname}' has no parent", ctx()))?;
-                            ("parent_id".to_string(), p)
-                        } else {
-                            let lf = t.fields.get(link).map(FieldDef::field);
-                            match lf.filter(|lf| !lf.is_computed()).and_then(|lf| lf.table) {
-                                Some(target) => (link.to_string(), target),
-                                None => bail!("{}: '{link}' is neither 'parent' nor a relation field", ctx()),
+                        // The link is `parent`, the parent table's name (unless a field has
+                        // that name), or a relation field.
+                        let relation = t
+                            .fields
+                            .get(link)
+                            .map(FieldDef::field)
+                            .filter(|lf| !lf.is_computed())
+                            .and_then(|lf| lf.table);
+                        let (link_col, target) = match (relation, &t.parent) {
+                            (Some(target), _) => (link.to_string(), target),
+                            (None, Some(p)) if link == "parent" || link == p => ("parent_id".to_string(), p.clone()),
+                            (None, None) if link == "parent" => bail!("{}: '{tname}' has no parent", ctx()),
+                            (None, _) => {
+                                let mut options = vec!["parent".to_string()];
+                                options.extend(t.parent.iter().cloned());
+                                options.extend(t.fields.iter().filter(|(_, d)| d.field().table.is_some()).map(|(n, _)| n.clone()));
+                                bail!(
+                                    "{}: '{link}' is not a link of '{tname}' (use {})",
+                                    ctx(),
+                                    options.iter().map(|o| format!("'{o}.{field}'")).collect::<Vec<_>>().join(", ")
+                                );
                             }
                         };
                         let tf = self
