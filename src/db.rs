@@ -85,6 +85,16 @@ fn computed_sql(cfg: &App, table: &str, f: &crate::config::Field) -> Option<Stri
                 cfg.sql(other)
             ));
         }
+        Some(Derived::Sum { table: other, link, field }) => {
+            let sum = format!(
+                "(SELECT COALESCE(SUM(c.\"{field}\"), 0) FROM \"{}\" AS c WHERE c.\"{link}\" = \"{me}\".id)",
+                cfg.sql(other)
+            );
+            return Some(match f.decimals {
+                Some(d) => format!("ROUND({sum}, {d})"),
+                None => sum,
+            });
+        }
         None => {}
     }
     Some(match f.computed()? {
@@ -825,10 +835,12 @@ apps:
           capacity: number
           kind: { type: enum, values: [hall, park] }
           events: { count: event }
+          total: { sum: event.attendees }
       year:
         fields:
           y: number
           events: { count: event }
+          total: { sum: event.year.attendees }
       event:
         parent: site
         fields:
@@ -861,10 +873,17 @@ apps:
         assert_eq!(v(&ev[1], 5), ""); // no year
         let sites = fetch(&conn, a, "site", Filter::All, Some(("events", true))).unwrap();
         assert_eq!([v(&sites[0], 3), v(&sites[1], 3)], ["2", "0"]);
+        // Sums: NULL attendees are skipped, no rows gives 0.
+        assert_eq!([v(&sites[0], 4), v(&sites[1], 4)], ["50", "0"]);
         let years = fetch(&conn, a, "year", Filter::All, None).unwrap();
         assert_eq!(v(&years[0], 1), "1"); // count through the `year` relation
+        assert_eq!(v(&years[0], 2), "50");
+        // Only stored numbers can be summed.
+        let bad = yaml.replace("total: { sum: event.attendees }", "total: { sum: event.title }");
+        let mut bad: crate::config::Config = serde_yaml::from_str(&bad).unwrap();
+        assert!(bad.finish_load().is_err());
         // A count must follow a real link.
-        let bad = yaml.replace("events: { count: event }\n      year:", "events: { count: year }\n      year:");
+        let bad = yaml.replacen("events: { count: event }", "events: { count: year }", 1);
         let mut bad: crate::config::Config = serde_yaml::from_str(&bad).unwrap();
         assert!(bad.finish_load().is_err());
         // Filter on a count field.

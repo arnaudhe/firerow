@@ -128,11 +128,23 @@ impl Table {
 }
 
 /// A field is either `name: type` or `name: { type: ..., label: ..., required: ... }`.
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug)]
 pub enum FieldDef {
     Short(FieldType),
     Full(Field),
+}
+
+// Hand-written (rather than `untagged`) so that a mistake in the long form
+// reports the real problem (e.g. "unknown field `summ`").
+impl<'de> Deserialize<'de> for FieldDef {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let v = serde_yaml::Value::deserialize(d)?;
+        match v {
+            serde_yaml::Value::String(_) => FieldType::deserialize(v).map(FieldDef::Short).map_err(D::Error::custom),
+            v => Field::deserialize(v).map(FieldDef::Full).map_err(D::Error::custom),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -161,6 +173,9 @@ pub struct Field {
     pub lookup: Option<String>,
     /// Count: number of rows linked to this one (`event`, `event.year`).
     pub count: Option<String>,
+    /// Sum of a number field over the rows linked to this one
+    /// (`event.attendees`, `event.year.attendees`).
+    pub sum: Option<String>,
     /// `lookup` / `count` resolved against the schema (filled at load).
     #[serde(skip)]
     pub derived: Option<Derived>,
@@ -173,6 +188,8 @@ pub enum Derived {
     Lookup { link: String, table: String, field: String },
     /// Number of rows of `table` whose column `link` holds our id.
     Count { table: String, link: String },
+    /// Sum of `field` over those rows (0 when there are none).
+    Sum { table: String, link: String, field: String },
 }
 
 /// A parsed `compute` expression.
@@ -265,7 +282,7 @@ impl Field {
 
     /// Computed, lookup or count: not stored, not in forms.
     pub fn is_computed(&self) -> bool {
-        self.compute.is_some() || self.lookup.is_some() || self.count.is_some()
+        self.compute.is_some() || self.lookup.is_some() || self.count.is_some() || self.sum.is_some()
     }
 }
 
@@ -338,6 +355,7 @@ impl FieldDef {
                     decimals: None,
                     lookup: None,
                     count: None,
+                    sum: None,
                     derived: None,
                 }
             }
@@ -642,13 +660,18 @@ impl App {
             for (fname, def) in &t.fields {
                 let f = def.field();
                 let ctx = || format!("table '{tname}': field '{fname}'");
-                let derived = match (&f.lookup, &f.count) {
-                    (None, None) => continue,
-                    (Some(_), Some(_)) => bail!("{}: use either 'lookup' or 'count'", ctx()),
-                    _ if f.compute.is_some() || f.required || f.table.is_some() || f.values.is_some() => {
-                        bail!("{}: a lookup or count cannot also be computed, required, a relation or an enum", ctx())
-                    }
-                    (Some(l), None) => {
+                let kinds = [f.lookup.is_some(), f.count.is_some(), f.sum.is_some()].iter().filter(|x| **x).count();
+                if kinds == 0 {
+                    continue;
+                }
+                if kinds > 1 {
+                    bail!("{}: use only one of 'lookup', 'count' and 'sum'", ctx());
+                }
+                if f.compute.is_some() || f.required || f.table.is_some() || f.values.is_some() {
+                    bail!("{}: a lookup, count or sum cannot also be computed, required, a relation or an enum", ctx());
+                }
+                let derived = match (&f.lookup, &f.count, &f.sum) {
+                    (Some(l), _, _) => {
                         let (link, field) = l.split_once('.').ok_or_else(|| anyhow!("{}: write 'lookup: <link>.<field>'", ctx()))?;
                         let (link_col, target) = if link == "parent" {
                             let p = t.parent.clone().ok_or_else(|| anyhow!("{}: '{tname}' has no parent", ctx()))?;
@@ -672,11 +695,24 @@ impl App {
                         let kind_values = (tf.kind, tf.values.clone());
                         (Derived::Lookup { link: link_col, table: target, field: field.to_string() }, Some(kind_values))
                     }
-                    (None, Some(c)) => {
+                    (_, Some(c), _) => {
                         let steps = self.resolve_path(&[tname.clone(), c.trim().to_string()]).with_context(ctx)?;
                         let step = &steps[1];
                         (Derived::Count { table: step.table.clone(), link: step.link.clone().unwrap_or_default() }, None)
                     }
+                    (_, _, Some(s)) => {
+                        // `<table>[.<link>].<field>`: the last part is the summed field.
+                        let (step, field) = s.trim().rsplit_once('.').ok_or_else(|| anyhow!("{}: write 'sum: <table>.<field>'", ctx()))?;
+                        let steps = self.resolve_path(&[tname.clone(), step.to_string()]).with_context(ctx)?;
+                        let step = &steps[1];
+                        let tf = self.tables[&step.table].fields.get(field).map(FieldDef::field);
+                        if !tf.is_some_and(|tf| tf.kind == FieldType::Number && !tf.is_computed()) {
+                            bail!("{}: '{}.{field}' must be a stored number field", ctx(), step.table);
+                        }
+                        let link = step.link.clone().unwrap_or_default();
+                        (Derived::Sum { table: step.table.clone(), link, field: field.to_string() }, None)
+                    }
+                    (None, None, None) => unreachable!(),
                 };
                 resolved.push((tname.clone(), fname.clone(), derived));
             }
@@ -745,8 +781,8 @@ impl App {
                     if f.required || f.table.is_some() || f.values.is_some() {
                         bail!("table '{name}': computed field '{field}' cannot be required, a relation or an enum");
                     }
-                } else if f.decimals.is_some() {
-                    bail!("table '{name}': field '{field}': 'decimals' is only for computed numbers");
+                } else if f.decimals.is_some() && f.sum.is_none() {
+                    bail!("table '{name}': field '{field}': 'decimals' is only for computed numbers and sums");
                 }
                 match (f.kind, &f.table) {
                     (FieldType::Relation, None) => {

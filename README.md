@@ -171,7 +171,7 @@ fields:
   utiliser un autre, n'apparaît pas dans les formulaires et ne se remplit pas
   dans le `seed`.
 
-### Lookups et comptages (`lookup`, `count`)
+### Lookups, comptages et sommes (`lookup`, `count`, `sum`)
 
 ```yaml
 event:
@@ -183,6 +183,7 @@ event:
 site:
   fields:
     events:  { count: event }             # nombre d'enfants (ou de lignes liées)
+    total:   { sum: event.attendees }     # somme d'un champ number sur ces lignes
 year:
   fields:
     events:  { count: event }             # ici via la relation `year` des events
@@ -193,6 +194,9 @@ year:
   lien d'une url…), `type` est donc inutile.
 - `count: <table>` compte les lignes liées, résolu comme une étape de `path`
   (`count: event.year` s'il y a plusieurs relations).
+- `sum: <table>.<champ>` additionne un champ `number` (stocké) des lignes
+  liées, résolues comme pour `count` (`sum: event.year.attendees` pour
+  préciser la relation) ; 0 sans ligne liée, `decimals` arrondit.
 - Comme les champs calculés : non stockés, calculés en SQL (triables,
   filtrables, groupables), absents des formulaires. Une formule ou un format
   `compute` peut les utiliser (`compute: "attendees / capacity"` avec

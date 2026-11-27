@@ -39,6 +39,7 @@ apps:
             label: Map
             compute: "https://www.openstreetmap.org/search?query={name} {city}"
           events: { count: event, label: Events }   # number of linked rows (children here)
+          attendance: { sum: event.attendees, label: Attendance }   # sum of a number over them
 
       year:                       # standalone table, linked from events
         label: Years
@@ -47,6 +48,7 @@ apps:
           year: { type: number, required: true }
           budget: number
           events: { count: event, label: Events }   # through the `year` relation of events
+          attendance: { sum: event.attendees, label: Attendance }
 
       event:
         label: Events
@@ -103,7 +105,7 @@ apps:
         type: columns
         path: [year, event]         # follows the `year` relation (or explicitly: event.year)
         fields:
-          year: [budget]
+          year: [events, attendance]
           event: [status, starts_at]
 
       sites_tree:
@@ -122,7 +124,7 @@ apps:
         title: Venues
         type: split             # every row on the left, the selected record on the right
         table: site
-        fields: [city, events]
+        fields: [city, events, attendance]
         sort: name
 
       members:
