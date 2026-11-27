@@ -4,22 +4,29 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use axum::{
-    Form, Router,
-    extract::{Path, Query, State},
-    http::{StatusCode, Uri},
+    Extension, Form, Router,
+    extract::{Path, Query, Request, State},
+    http::{HeaderValue, StatusCode, Uri, header},
+    middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
 use maud::{DOCTYPE, Markup, PreEscaped, html};
 use rusqlite::Connection;
 
+use crate::auth::{self, Sessions};
 use crate::config::{App, Config, FieldType, Step, ViewKind};
 use crate::db::{self, Filter, RelLabels, Row};
 
 pub struct AppState {
     pub cfg: Config,
     pub conn: Mutex<Connection>,
+    pub sessions: Sessions,
 }
+
+/// The logged-in user of the current request (None when auth is disabled).
+#[derive(Clone)]
+struct Viewer(Option<String>);
 
 type St = State<Arc<AppState>>;
 
@@ -31,7 +38,110 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/a/{app}/t/{table}", get(table_page))
         .route("/a/{app}/t/{table}/{id}", get(record_page))
         .route("/a/{app}/create/{table}", post(create))
+        .route("/login", get(login_page).post(login))
+        .route("/logout", post(logout))
+        .layer(middleware::from_fn_with_state(state.clone(), require_auth))
         .with_state(state)
+}
+
+// ---------------------------------------------------------------------------
+// Authentication
+
+/// Resolves the session user, sends anonymous visitors to the login page and
+/// refuses access to apps the user is not allowed to use.
+async fn require_auth(State(st): St, mut req: Request, next: Next) -> Response {
+    let user = auth::cookie_token(req.headers()).and_then(|t| st.sessions.user(&t));
+    let path = req.uri().path().to_string();
+    if st.cfg.auth_enabled() && user.is_none() && path != "/login" {
+        let target = req.uri().path_and_query().map_or("/", |p| p.as_str());
+        let next = if target == "/" || req.method() != axum::http::Method::GET { String::new() } else { format!("?next={}", urlencoding::encode(target)) };
+        return Redirect::to(&format!("/login{next}")).into_response();
+    }
+    if let Some(app) = path.strip_prefix("/a/").and_then(|r| r.split('/').next()) {
+        if let Some(app) = st.cfg.apps.get(app) {
+            if !st.cfg.can_access(app, user.as_deref()) {
+                let body = html! {
+                    h1 { "Access denied" }
+                    p { "You are not allowed to use " strong { (app.title()) } "." }
+                };
+                let mut res = layout(&st.cfg, &Viewer(user), None, None, "Access denied", body);
+                *res.status_mut() = StatusCode::FORBIDDEN;
+                return res;
+            }
+        }
+    }
+    req.extensions_mut().insert(Viewer(user));
+    next.run(req).await
+}
+
+#[derive(serde::Deserialize, Default)]
+struct LoginQuery {
+    next: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct LoginForm {
+    username: String,
+    password: String,
+    next: Option<String>,
+}
+
+/// Only local paths are accepted as redirect targets.
+fn safe_next(next: Option<&str>) -> &str {
+    next.filter(|n| n.starts_with('/') && !n.starts_with("//") && !n.starts_with("/\\")).unwrap_or("/")
+}
+
+fn login_form(st: &AppState, next: &str, error: Option<&str>) -> Response {
+    let body = html! {
+        form.login method="post" action="/login" {
+            h1 { (st.cfg.title) }
+            @if let Some(e) = error { div.error { (e) } }
+            input type="hidden" name="next" value=(next);
+            label { "User" input name="username" autocomplete="username" required autofocus; }
+            label { "Password" input type="password" name="password" autocomplete="current-password" required; }
+            button type="submit" { "Log in" }
+        }
+    };
+    layout(&st.cfg, &Viewer(None), None, None, "Log in", body)
+}
+
+async fn login_page(State(st): St, Query(q): Query<LoginQuery>) -> Response {
+    if !st.cfg.auth_enabled() {
+        return Redirect::to("/").into_response();
+    }
+    login_form(&st, safe_next(q.next.as_deref()), None)
+}
+
+async fn login(State(st): St, Form(f): Form<LoginForm>) -> Page {
+    let next = safe_next(f.next.as_deref()).to_string();
+    let hash = st.cfg.users.get(&f.username).map(|u| u.password.clone());
+    let password = f.password;
+    // Argon2 is deliberately slow: keep it off the async workers.
+    let ok = tokio::task::spawn_blocking(move || auth::verify(hash.as_deref(), &password)).await?;
+    if !st.cfg.auth_enabled() || !ok {
+        let mut res = login_form(&st, &next, Some("Invalid user or password."));
+        *res.status_mut() = StatusCode::UNAUTHORIZED;
+        return Ok(res);
+    }
+    let token = st.sessions.create(&f.username)?;
+    let cookie = format!(
+        "{}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}",
+        auth::COOKIE,
+        auth::SESSION_TTL.as_secs()
+    );
+    let mut res = Redirect::to(&next).into_response();
+    res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&cookie)?);
+    Ok(res)
+}
+
+async fn logout(State(st): St, req: Request) -> Response {
+    if let Some(token) = auth::cookie_token(req.headers()) {
+        st.sessions.remove(&token);
+    }
+    let mut res = Redirect::to("/login").into_response();
+    let cookie = format!("{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0", auth::COOKIE);
+    res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&cookie).unwrap());
+    res
 }
 
 /// Any internal error becomes a 500 page.
@@ -102,6 +212,12 @@ a { color:var(--accent); text-decoration:none; } a:hover { text-decoration:under
 header { display:flex; gap:1.5rem; align-items:stretch; flex-wrap:wrap; padding:0 1.2rem;
          background:var(--card); border-bottom:1px solid var(--line); }
 header .brand { font-weight:700; color:var(--fg); padding:.75rem 0; }
+header form.user { margin-left:auto; display:flex; gap:.6rem; align-items:center; }
+button.link { background:none; border:0; color:var(--accent); padding:0; }
+button.link:hover { text-decoration:underline; }
+form.login { max-width:320px; margin:3rem auto; display:grid; gap:.8rem; background:var(--card);
+             border:1px solid var(--line); border-radius:10px; padding:1.5rem; }
+form.login label { display:grid; gap:.25rem; font-size:.9rem; color:var(--muted); }
 nav.apps { display:flex; gap:.2rem; flex-wrap:wrap; }
 nav.apps a { padding:.75rem .9rem; color:var(--muted); font-weight:500; border-bottom:2px solid transparent; }
 nav.apps a:hover { color:var(--fg); text-decoration:none; }
@@ -150,6 +266,7 @@ button { background:var(--accent); border-color:var(--accent); color:#fff; curso
 /// of the current app.
 fn layout(
     root: &Config,
+    viewer: &Viewer,
     app: Option<&App>,
     active: Option<&str>,
     title: &str,
@@ -168,8 +285,14 @@ fn layout(
                 header {
                     a.brand href="/" { (root.title) }
                     nav.apps {
-                        @for a in root.apps.values() {
+                        @for a in root.apps.values().filter(|a| root.can_access(a, viewer.0.as_deref())) {
                             a.active[app.is_some_and(|x| x.name == a.name)] href=(a.base) { (a.title()) }
+                        }
+                    }
+                    @if let Some(user) = &viewer.0 {
+                        form.user method="post" action="/logout" {
+                            span.muted { (user) }
+                            button.link type="submit" { "Log out" }
                         }
                     }
                 }
@@ -357,15 +480,17 @@ fn fields_table(cfg: &App, conn: &Connection, table: &str, row: &Row) -> Result<
 // Pages
 
 /// List of apps (or the only app directly).
-async fn home(State(st): St) -> Page {
+async fn home(State(st): St, Extension(viewer): Extension<Viewer>) -> Page {
     let root = &st.cfg;
-    if root.apps.len() == 1 {
-        return Ok(Redirect::to(&root.apps[0].base).into_response());
+    let apps: Vec<&App> = root.apps.values().filter(|a| root.can_access(a, viewer.0.as_deref())).collect();
+    if let [only] = apps.as_slice() {
+        return Ok(Redirect::to(&only.base).into_response());
     }
     let body = html! {
         h1 { (root.title) }
+        @if apps.is_empty() { p.muted { "No application is available to you." } }
         div.cards {
-            @for app in root.apps.values() {
+            @for app in &apps {
                 a.card href=(app.base) {
                     strong { (app.title()) }
                     div.muted { (app.tables.len()) " tables · " (app.views.len()) " views" }
@@ -373,11 +498,11 @@ async fn home(State(st): St) -> Page {
             }
         }
     };
-    Ok(layout(root, None, None, "Home", body))
+    Ok(layout(root, &viewer, None, None, "Home", body))
 }
 
 /// Overview of an app: its views and tables.
-async fn app_home(State(st): St, Path(app): Path<String>) -> Page {
+async fn app_home(State(st): St, Extension(viewer): Extension<Viewer>, Path(app): Path<String>) -> Page {
     let cfg = app_or_404!(st, app);
     let body = html! {
         h1 { (cfg.title()) }
@@ -408,7 +533,7 @@ async fn app_home(State(st): St, Path(app): Path<String>) -> Page {
             }
         }
     };
-    Ok(layout(&st.cfg, Some(cfg), Some(""), cfg.title(), body))
+    Ok(layout(&st.cfg, &viewer, Some(cfg), Some(""), cfg.title(), body))
 }
 
 fn view_kind_name(k: &ViewKind) -> &'static str {
@@ -421,6 +546,7 @@ fn view_kind_name(k: &ViewKind) -> &'static str {
 
 async fn view_page(
     State(st): St,
+    Extension(viewer): Extension<Viewer>,
     Path((app, name)): Path<(String, String)>,
     Query(q): Query<PageQuery>,
     uri: Uri,
@@ -449,11 +575,12 @@ async fn view_page(
     };
     let title = view.title.as_deref().unwrap_or(&name);
     let body = html! { h1 { (title) } (error_banner(&q)) (content) };
-    Ok(layout(&st.cfg, Some(cfg), Some(&name), title, body))
+    Ok(layout(&st.cfg, &viewer, Some(cfg), Some(&name), title, body))
 }
 
 async fn table_page(
     State(st): St,
+    Extension(viewer): Extension<Viewer>,
     Path((app, table)): Path<(String, String)>,
     Query(q): Query<PageQuery>,
     uri: Uri,
@@ -466,7 +593,7 @@ async fn table_page(
     let content = list_view(cfg, &conn, &table, None, None, &return_url(&uri))?;
     let title = cfg.table_label(&table);
     let body = html! { h1 { (title) } (error_banner(&q)) (content) };
-    Ok(layout(&st.cfg, Some(cfg), None, title, body))
+    Ok(layout(&st.cfg, &viewer, Some(cfg), None, title, body))
 }
 
 /// Flat table of rows.
@@ -705,6 +832,7 @@ fn tree_level(
 /// rows of every table linked to this one through a relation field.
 async fn record_page(
     State(st): St,
+    Extension(viewer): Extension<Viewer>,
     Path((app, table, id)): Path<(String, String, i64)>,
     Query(q): Query<PageQuery>,
     uri: Uri,
@@ -766,5 +894,5 @@ async fn record_page(
         (fields_table(cfg, &conn, &table, &row)?)
         @for s in sections { (s) }
     };
-    Ok(layout(&st.cfg, Some(cfg), None, &label, body))
+    Ok(layout(&st.cfg, &viewer, Some(cfg), None, &label, body))
 }

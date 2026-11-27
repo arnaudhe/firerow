@@ -6,6 +6,14 @@ server:
   host: 127.0.0.1
   port: 8080
 
+# Accounts. Passwords are salted Argon2id hashes made with `firerow hash-password`.
+# Demo accounts: admin / admin and user / user.
+users:
+  admin:
+    password: "$argon2id$v=19$m=19456,t=2,p=1$ZG8eAFbU2LcdWqWU8lQZ1w$MI+gkNvhpDMsH2AQ+dHF5oi/Mq2XY65WAVN7Vzl4K/A"
+  user:
+    password: "$argon2id$v=19$m=19456,t=2,p=1$ZjCYpi1MU0ei0eUTOSsq7w$13AXfxeidhMARpH4ICNPkwSr32gD321eU0AgnfOBvaw"
+
 # The config defines several apps, each with its own isolated tables and views.
 # Tables of app `org` are stored in SQLite as `org_<table>`.
 #
@@ -15,6 +23,7 @@ server:
 apps:
   org:
     title: Organisation
+    users: [admin, user]        # users allowed in this app
     tables:
       site:
         label: Sites
@@ -86,6 +95,7 @@ apps:
 
   family:
     title: Family
+    users: [admin]
     tables:
       person:
         label: People

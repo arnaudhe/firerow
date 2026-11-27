@@ -17,7 +17,17 @@ pub struct Config {
     pub seed: Option<String>,
     #[serde(default)]
     pub server: ServerConfig,
+    /// Accounts allowed to log in. When empty, authentication is disabled.
+    #[serde(default)]
+    pub users: IndexMap<String, User>,
     pub apps: IndexMap<String, App>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct User {
+    /// Argon2 PHC hash, as printed by `firerow hash-password`.
+    pub password: String,
 }
 
 /// An application: an isolated set of tables and views, shown as a tab.
@@ -32,6 +42,8 @@ pub struct App {
     #[serde(skip)]
     pub base: String,
     pub title: Option<String>,
+    /// Users allowed to use this app (all logged-in users when omitted).
+    pub users: Option<Vec<String>>,
     pub tables: IndexMap<String, Table>,
     #[serde(default)]
     pub views: IndexMap<String, View>,
@@ -216,12 +228,23 @@ impl Config {
         if cfg.apps.is_empty() {
             bail!("no apps defined");
         }
+        for (name, user) in &cfg.users {
+            if name.is_empty() || name.contains(char::is_whitespace) {
+                bail!("invalid user name '{name}'");
+            }
+            crate::auth::check_hash(&user.password).with_context(|| format!("user '{name}'"))?;
+        }
         let mut sql_names: std::collections::HashMap<String, String> = Default::default();
         for (name, app) in cfg.apps.iter_mut() {
             check_ident("app", name)?;
             app.name = name.clone();
             app.base = format!("/a/{name}");
             app.validate().with_context(|| format!("app '{name}'"))?;
+            for u in app.users.iter().flatten() {
+                if !cfg.users.contains_key(u) {
+                    bail!("app '{name}': unknown user '{u}' (declare it in 'users')");
+                }
+            }
             for t in app.tables.keys() {
                 let sql = app.sql(t);
                 if let Some(other) = sql_names.insert(sql.clone(), format!("{name}.{t}")) {
@@ -230,6 +253,24 @@ impl Config {
             }
         }
         Ok(cfg)
+    }
+}
+
+impl Config {
+    pub fn auth_enabled(&self) -> bool {
+        !self.users.is_empty()
+    }
+
+    /// Whether `user` (None = not logged in) may use `app`.
+    pub fn can_access(&self, app: &App, user: Option<&str>) -> bool {
+        if !self.auth_enabled() {
+            return true;
+        }
+        match (user, &app.users) {
+            (None, _) => false,
+            (Some(_), None) => true,
+            (Some(u), Some(list)) => list.iter().any(|x| x == u),
+        }
     }
 }
 

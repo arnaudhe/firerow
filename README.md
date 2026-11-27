@@ -9,6 +9,9 @@ cargo run -- examples/demo.yaml
 # → http://127.0.0.1:8080
 ```
 
+Comptes de démo : `admin` / `admin` (toutes les applications) et `user` / `user`
+(application « Organisation » seulement).
+
 La démo se remplit au premier lancement avec les données de
 `examples/demo.seed.yaml`. Pour repartir de zéro, supprimer `examples/demo.db`.
 
@@ -20,9 +23,14 @@ database: demo.db        # relatif au fichier de config ; créé si absent
 seed: demo.seed.yaml     # optionnel : données initiales
 server: { host: 127.0.0.1, port: 8080 }
 
+users:                           # comptes (optionnel : sans comptes, pas d'authentification)
+  admin: { password: "$argon2id$v=19$m=19456,t=2,p=1$…" }
+  user:  { password: "$argon2id$v=19$m=19456,t=2,p=1$…" }
+
 apps:
   org:                           # une application = des tables et des vues isolées
     title: Organisation
+    users: [admin, user]         # utilisateurs autorisés (défaut : tous les comptes)
     tables:
       site:
         label: Sites                 # optionnel
@@ -44,6 +52,7 @@ apps:
 
   family:
     title: Famille
+    users: [admin]
     tables:
       person:
         parent: person               # table récursive (personne / enfant)
@@ -51,6 +60,38 @@ apps:
     views:
       tree: { type: tree, path: [person], max_depth: 20 }
 ```
+
+### Utilisateurs et droits d'accès
+
+La section `users` liste les comptes. Les mots de passe sont stockés sous forme
+de hash **Argon2id salé** (format PHC : `$argon2id$v=19$m=…,t=…,p=…$<sel>$<hash>`),
+générés avec la commande intégrée :
+
+```bash
+cargo run -- hash-password
+```
+
+Elle demande le mot de passe deux fois (sans l'afficher) et imprime le hash à
+copier dans la config. Elle lit aussi une ligne sur l'entrée standard, pour un
+script :
+
+```bash
+echo 'mon mot de passe' | firerow hash-password
+```
+
+Chaque appel produit un sel aléatoire différent, donc un hash différent pour un
+même mot de passe.
+
+Chaque application peut restreindre son accès avec `users: [...]` ; sans cette
+clé, tous les comptes y ont accès. Un utilisateur ne voit dans le bandeau que
+les applications auxquelles il a droit ; les autres répondent `403`, y compris
+pour les créations.
+
+Sans section `users`, l'authentification est désactivée (avertissement au
+démarrage). Les sessions (cookie `HttpOnly`, `SameSite=Lax`, 12 h) sont gardées
+en mémoire : un redémarrage du serveur déconnecte tout le monde. Le cookie n'a
+pas l'attribut `Secure` : derrière un reverse proxy HTTPS, le servir en HTTPS
+uniquement.
 
 ### Données initiales (`seed`)
 
