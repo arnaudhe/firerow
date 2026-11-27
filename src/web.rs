@@ -180,6 +180,25 @@ fn not_found(what: &str) -> Page {
 struct PageQuery {
     sel: Option<String>,
     error: Option<String>,
+    /// Record shown in the modal (the error, if any, is shown there).
+    open: Option<String>,
+    /// Record page requested as a fragment for the modal.
+    partial: Option<String>,
+    /// Page behind the modal, where its forms return to.
+    back: Option<String>,
+}
+
+/// `url` with `key=value` set (replacing a previous value) and no `error`.
+fn with_param(url: &str, key: &str, value: &str) -> String {
+    let (path, query) = url.split_once('?').unwrap_or((url, ""));
+    let prefix = format!("{key}=");
+    let mut parts: Vec<String> = query
+        .split('&')
+        .filter(|p| !p.is_empty() && !p.starts_with(&prefix) && !p.starts_with("error="))
+        .map(String::from)
+        .collect();
+    parts.push(format!("{key}={}", urlencoding::encode(value)));
+    format!("{path}?{}", parts.join("&"))
 }
 
 /// Current path and query without the `error` parameter: where forms return to.
@@ -339,13 +358,29 @@ dl.record dt { font-size:.72rem; font-weight:650; text-transform:uppercase; lett
 dl.record dd { margin:.25rem 0 0; font-size:1.02rem; overflow-wrap:anywhere; }
 dl.record dd.none { color:var(--muted); }
 .col dl.record { grid-template-columns:1fr; gap:.9rem; margin:0; padding:.9rem 1rem; }
+/* record modal */
+dialog#record-modal { width:min(980px, 94vw); max-height:88vh; padding:0; border:1px solid var(--line);
+       border-radius:14px; background:var(--bg); color:var(--fg); box-shadow:0 24px 60px rgba(0,0,0,.25); }
+dialog#record-modal::backdrop { background:rgba(20,20,25,.45); backdrop-filter:blur(2px); }
+dialog#record-modal[open] { display:flex; animation:pop .14s ease-out; }
+@keyframes pop { from { opacity:0; transform:translateY(8px) scale(.985); } }
+.modal-inner { display:flex; flex-direction:column; width:100%; max-height:88vh; }
+.modal-bar { display:flex; justify-content:flex-end; align-items:center; gap:1rem; padding:.5rem .7rem;
+             border-bottom:1px solid var(--line); background:var(--card); }
+.modal-full { font-size:.88rem; }
+button.modal-close { background:none; border:0; color:var(--muted); font-size:1.5rem; line-height:1;
+                     padding:.1rem .45rem; border-radius:6px; }
+button.modal-close:hover { background:var(--bg); color:var(--fg); }
+.modal-body { overflow:auto; padding:1.2rem 1.4rem .4rem; }
+.modal-body dl.record { margin-top:1rem; }
 "#;
 
 const ICON_SLIDERS: &str = r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>"#;
 
 /// Columns view: field chips (remembered per browser) and the filter box.
 const JS: &str = r#"
-document.querySelectorAll('.col[data-key]').forEach(col => {
+function initColumns(root) {
+root.querySelectorAll('.col[data-key]').forEach(col => {
   const key = 'firerow:fields:' + col.dataset.key;
   const boxes = [...col.querySelectorAll('.chips input')];
   const apply = () => {
@@ -367,7 +402,10 @@ document.querySelectorAll('.col[data-key]').forEach(col => {
     col.querySelectorAll('li.item').forEach(li => { li.hidden = q !== '' && !li.textContent.toLowerCase().includes(q); });
   });
 });
-document.querySelectorAll('.tcard').forEach(card => {
+}
+
+function initTables(root) {
+root.querySelectorAll('.tcard').forEach(card => {
   const tbody = card.querySelector('tbody');
   if (!tbody) return;
   const rows = () => [...tbody.querySelectorAll('tr[data-href]')];
@@ -385,17 +423,79 @@ document.querySelectorAll('.tcard').forEach(card => {
       return c * dir;
     }).forEach(tr => tbody.appendChild(tr));
   }));
-  tbody.addEventListener('click', e => {
-    if (e.target.closest('a, button, input, select')) return;
-    const tr = e.target.closest('tr[data-href]');
-    if (tr) location.href = tr.dataset.href;
-  });
   const filter = card.querySelector('input.tfilter');
   if (filter) filter.addEventListener('input', () => {
     const q = filter.value.trim().toLowerCase();
     rows().forEach(tr => { tr.hidden = q !== '' && !tr.textContent.toLowerCase().includes(q); });
   });
 });
+}
+
+initColumns(document);
+initTables(document);
+
+// Record details open in a modal; the URL keeps `?open=<record>` so that a
+// reload, or a form submitted from the modal, shows it again.
+const RECORD = /^\/a\/[^/]+\/t\/[^/]+\/\d+$/;
+const dlg = document.getElementById('record-modal');
+if (dlg) {
+  const body = dlg.querySelector('.modal-body');
+  const full = dlg.querySelector('.modal-full');
+  const setOpen = path => {
+    const u = new URL(location.href);
+    u.searchParams.delete('error');
+    if (path) u.searchParams.set('open', path); else u.searchParams.delete('open');
+    history.replaceState(null, '', u);
+  };
+  const pageUrl = () => {
+    const u = new URL(location.href);
+    u.searchParams.delete('open');
+    u.searchParams.delete('error');
+    return u.pathname + u.search;
+  };
+  const openRecord = async (path, error) => {
+    const q = new URLSearchParams({ partial: '1', back: pageUrl() });
+    if (error) q.set('error', error);
+    let res;
+    try { res = await fetch(path + '?' + q); } catch (e) { location.href = path; return; }
+    if (!res.ok || res.redirected) { location.href = path; return; }
+    body.innerHTML = await res.text();
+    initColumns(body);
+    initTables(body);
+    full.href = path;
+    if (!dlg.open) dlg.showModal();
+    body.scrollTop = 0;
+    setOpen(path);
+  };
+  dlg.addEventListener('close', () => { setOpen(null); body.innerHTML = ''; });
+  dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
+  dlg.querySelector('.modal-close').addEventListener('click', () => dlg.close());
+  document.addEventListener('click', e => {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const a = e.target.closest('a[href]');
+    if (a) {
+      if (a.hasAttribute('data-full')) return;
+      const u = new URL(a.href, location.href);
+      if (u.origin === location.origin && RECORD.test(u.pathname)) {
+        e.preventDefault();
+        openRecord(u.pathname);
+      }
+      return;
+    }
+    if (e.target.closest('button, input, select, label, summary, form')) return;
+    const tr = e.target.closest('tr[data-href]');
+    if (tr) openRecord(tr.dataset.href);
+  });
+  const p = new URLSearchParams(location.search);
+  const o = p.get('open');
+  if (o && RECORD.test(o)) openRecord(o, p.get('error'));
+} else {
+  document.addEventListener('click', e => {
+    if (e.target.closest('a, button, input, select, label, summary, form')) return;
+    const tr = e.target.closest('tr[data-href]');
+    if (tr) location.href = tr.dataset.href;
+  });
+}
 "#;
 
 /// Page skeleton: a top bar with the apps as tabs, then a bar with the views
@@ -443,6 +543,17 @@ fn layout(
                     }
                 }
                 main { (body) }
+                @if app.is_some() {
+                    dialog #record-modal aria-label="Record" {
+                        div.modal-inner {
+                            div.modal-bar {
+                                a.modal-full data-full href="#" { "Open page ↗" }
+                                button.modal-close type="button" aria-label="Close" { "×" }
+                            }
+                            div.modal-body {}
+                        }
+                    }
+                }
                 script { (PreEscaped(JS)) }
             }
         }
@@ -450,8 +561,9 @@ fn layout(
     .into_response()
 }
 
+/// Error of the last form. When a modal is open, the error belongs to it.
 fn error_banner(q: &PageQuery) -> Markup {
-    html! { @if let Some(e) = &q.error { div.error { (e) } } }
+    html! { @if let (Some(e), None) = (&q.error, &q.open) { div.error { (e) } } }
 }
 
 // ---------------------------------------------------------------------------
@@ -1146,7 +1258,12 @@ async fn record_page(
     }
     let conn = st.conn.lock().unwrap();
     let Some(row) = db::get(&conn, cfg, &table, id)? else { return not_found("record") };
-    let here = return_url(&uri);
+    let partial = q.partial.is_some();
+    // In the modal, forms return to the page behind it, with the modal reopened.
+    let here = match q.back.as_deref().filter(|b| partial && b.starts_with('/') && !b.starts_with("//")) {
+        Some(back) => with_param(back, "open", uri.path()),
+        None => return_url(&uri),
+    };
 
     // Walk up the parent chain (bounded, in case of cycles).
     let mut crumbs = vec![];
@@ -1189,9 +1306,12 @@ async fn record_page(
             h1 { (label) }
             span.pill { (cfg.table_label(&table)) " #" (row.id) }
         }
-        (error_banner(&q))
+        @if let Some(e) = &q.error { div.error { (e) } }
         (record_fields(cfg, &conn, &table, &row)?)
         @for s in sections { (s) }
     };
+    if partial {
+        return Ok(body.into_response());
+    }
     Ok(layout(&st.cfg, &viewer, Some(cfg), None, &label, body))
 }

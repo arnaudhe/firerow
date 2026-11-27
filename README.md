@@ -189,6 +189,13 @@ La fiche d'une ligne affiche ses champs en grille libellé / valeur, puis une
 table par lien entrant : les enfants (`parent`) et les lignes qui la
 référencent via un champ `relation`.
 
+Dans les vues, la fiche s'ouvre dans une fenêtre modale (clic sur une ligne de
+table, un lien vers une ligne, un nœud d'arbre ou « Open record » dans les
+colonnes). Les liens de la modale y restent ; l'URL de la page garde
+`?open=<fiche>`, si bien qu'un rechargement ou une création faite depuis la
+modale la rouvre. « Open page ↗ » ouvre la fiche en pleine page ; sans
+JavaScript, les liens mènent directement à la page de la fiche.
+
 URL : `/a/<app>` (aperçu des vues et tables), `/a/<app>/v/<vue>`, et les pages
 génériques `/a/<app>/t/<table>` (toutes les lignes) et `/a/<app>/t/<table>/<id>`
 (fiche : fil d'ariane des parents, champs, enfants de chaque table fille et
