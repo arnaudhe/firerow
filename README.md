@@ -45,8 +45,17 @@ apps:
         fields:
           title: string
           year: { type: relation, table: year }   # …et est lié à une année
+          status:                                 # liste de valeurs
+            type: enum
+            values:
+              - { value: planned,   label: Prévu,   color: blue }
+              - { value: confirmed, label: Confirmé, color: green }
+          category: { type: category, values: [salon, festival] }
     views:
-      sites: { type: columns, path: [site, event] }   # via le parent
+      sites:
+        type: columns
+        path: [site, event]                         # via le parent
+        fields: { event: [status, year] }           # champs affichés sous chaque ligne
       years: { type: columns, path: [year, event] }   # via la relation (ou event.year)
       list:  { type: list, table: event, sort: title }
 
@@ -123,7 +132,16 @@ L'interface affiche les applications en onglets dans le bandeau du haut et,
 en dessous, les vues de l'application courante.
 
 Types de champs : `string`, `number`, `date` (`YYYY-MM-DD`), `datetime` (`YYYY-MM-DD HH:MM:SS`)
-et `relation` (avec `table: <cible>`).
+`relation` (avec `table: <cible>`) et `enum` (alias `select`, `category`).
+
+### Champs à valeurs (`enum`)
+
+Un champ `enum` prend une valeur parmi `values`. Chaque valeur s'écrit soit
+`draft`, soit `{ value: draft, label: Brouillon, color: gray }`. Les couleurs
+possibles sont `blue`, `green`, `orange`, `purple`, `red`, `teal`, `pink`,
+`yellow`, `gray` ou un code `#rrggbb` ; sans couleur, elles sont attribuées
+automatiquement. La saisie se fait par liste déroulante, la valeur est stockée
+en texte (`value`), validée, et affichée comme un badge coloré (`label`).
 
 ### Relations
 
@@ -148,6 +166,12 @@ colonnes manquantes sont créées (rien n'est jamais supprimé).
 | `list`    | tableau de toutes les lignes d'une table (`columns`, `sort`, `desc` optionnels) |
 | `columns` | colonnes de navigation (style Finder) le long de `path`. Si la dernière table est récursive, les colonnes continuent. |
 | `tree`    | arbre imbriqué le long de `path`, avec récursion de la dernière table jusqu'à `max_depth` |
+
+Pour `columns` et `tree`, `fields: { <table>: [champs…] }` choisit les champs
+affichés sous (ou à côté de) chaque ligne. Dans la vue colonnes, chaque colonne
+a un bouton de réglage pour activer ou masquer des champs ; ce choix est
+mémorisé dans le navigateur. Les colonnes affichent aussi le nombre d'éléments
+enfants de chaque ligne et, au-delà de 6 lignes, un champ de filtre.
 
 Chaque étape de `path` est liée à la précédente soit par `parent`, soit par
 un champ relation : `table` (lien détecté automatiquement s'il est unique)

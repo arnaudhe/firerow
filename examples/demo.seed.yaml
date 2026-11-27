@@ -14,17 +14,17 @@ org:
     - { _id: y2027, year: 2027, budget: 260000 }
 
   event:
-    - { _parent: lyon,     year: y2025, title: Salon du vélo,         starts_at: 2025-03-14 09:00, attendees: 4200 }
-    - { _parent: lyon,     year: y2025, title: Fête des lumières off, starts_at: 2025-12-06 18:30, attendees: 9800 }
-    - { _parent: lyon,     year: y2026, title: Salon du vélo,         starts_at: 2026-03-13 09:00, attendees: 4650 }
-    - { _parent: lyon,     year: y2026, title: Nuits sonores,         starts_at: 2026-05-20 20:00, attendees: 12000 }
-    - { _parent: paris,    year: y2025, title: Foire de Paris,        starts_at: 2025-04-30 10:00, attendees: 480000 }
-    - { _parent: paris,    year: y2026, title: Foire de Paris,        starts_at: 2026-04-29 10:00, attendees: 495000 }
-    - { _parent: paris,    year: y2026, title: Salon de l'agriculture, starts_at: 2026-02-21 09:00, attendees: 610000 }
-    - { _parent: paris,    year: y2027, title: Foire de Paris,        starts_at: 2027-04-28 10:00 }
-    - { _parent: bordeaux, year: y2025, title: Fête du vin,           starts_at: 2025-06-19 11:00, attendees: 65000 }
-    - { _parent: bordeaux, year: y2026, title: Fête du fleuve,        starts_at: 2026-05-28 14:00, attendees: 30000 }
-    - { _parent: bordeaux, year: y2027, title: Fête du vin,           starts_at: 2027-06-17 11:00 }
+    - { _parent: lyon,     year: y2025, title: Salon du vélo,         starts_at: 2025-03-14 09:00, attendees: 4200, status: confirmed, category: fair }
+    - { _parent: lyon,     year: y2025, title: Fête des lumières off, starts_at: 2025-12-06 18:30, attendees: 9800, status: confirmed, category: festival }
+    - { _parent: lyon,     year: y2026, title: Salon du vélo,         starts_at: 2026-03-13 09:00, attendees: 4650, status: confirmed, category: fair }
+    - { _parent: lyon,     year: y2026, title: Nuits sonores,         starts_at: 2026-05-20 20:00, attendees: 12000, status: planned, category: concert }
+    - { _parent: paris,    year: y2025, title: Foire de Paris,        starts_at: 2025-04-30 10:00, attendees: 480000, status: confirmed, category: fair }
+    - { _parent: paris,    year: y2026, title: Foire de Paris,        starts_at: 2026-04-29 10:00, attendees: 495000, status: confirmed, category: fair }
+    - { _parent: paris,    year: y2026, title: Salon de l'agriculture, starts_at: 2026-02-21 09:00, attendees: 610000, status: confirmed, category: fair }
+    - { _parent: paris,    year: y2027, title: Foire de Paris,        starts_at: 2027-04-28 10:00, status: planned, category: fair }
+    - { _parent: bordeaux, year: y2025, title: Fête du vin,           starts_at: 2025-06-19 11:00, attendees: 65000, status: confirmed, category: festival }
+    - { _parent: bordeaux, year: y2026, title: Fête du fleuve,        starts_at: 2026-05-28 14:00, attendees: 30000, status: cancelled, category: festival }
+    - { _parent: bordeaux, year: y2027, title: Fête du vin,           starts_at: 2027-06-17 11:00, status: planned, category: festival }
 
   role:
     - { _id: lyon_admin,  _parent: lyon,     name: Administrateur }
@@ -34,14 +34,14 @@ org:
     - { _id: bdx_admin,   _parent: bordeaux, name: Administrateur }
 
   user:
-    - { _parent: lyon_admin,  first_name: Claire,  last_name: Martin,   email: claire.martin@example.org }
-    - { _parent: lyon_vol,    first_name: Hugo,    last_name: Bernard,  email: hugo.bernard@example.org }
-    - { _parent: lyon_vol,    first_name: Inès,    last_name: Petit,    email: ines.petit@example.org }
-    - { _parent: lyon_vol,    first_name: Lucas,   last_name: Robert }
-    - { _parent: paris_admin, first_name: Sophie,  last_name: Durand,   email: sophie.durand@example.org }
-    - { _parent: paris_sec,   first_name: Karim,   last_name: Moreau }
-    - { _parent: paris_sec,   first_name: Julie,   last_name: Laurent }
-    - { _parent: bdx_admin,   first_name: Thomas,  last_name: Lefèvre,  email: thomas.lefevre@example.org }
+    - { _parent: lyon_admin,  first_name: Claire,  last_name: Martin,   email: claire.martin@example.org, access: full }
+    - { _parent: lyon_vol,    first_name: Hugo,    last_name: Bernard,  email: hugo.bernard@example.org, access: limited }
+    - { _parent: lyon_vol,    first_name: Inès,    last_name: Petit,    email: ines.petit@example.org, access: limited }
+    - { _parent: lyon_vol,    first_name: Lucas,   last_name: Robert, access: limited }
+    - { _parent: paris_admin, first_name: Sophie,  last_name: Durand,   email: sophie.durand@example.org, access: full }
+    - { _parent: paris_sec,   first_name: Karim,   last_name: Moreau, access: limited }
+    - { _parent: paris_sec,   first_name: Julie,   last_name: Laurent, access: limited }
+    - { _parent: bdx_admin,   first_name: Thomas,  last_name: Lefèvre,  email: thomas.lefevre@example.org, access: full }
 
 family:
   person:

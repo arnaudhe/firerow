@@ -27,7 +27,9 @@ pub enum Filter<'a> {
 fn column_def(cfg: &App, name: &str, f: &Field) -> String {
     match f.kind {
         FieldType::Number => format!("\"{name}\" NUMERIC"),
-        FieldType::String | FieldType::Date | FieldType::Datetime => format!("\"{name}\" TEXT"),
+        FieldType::String | FieldType::Date | FieldType::Datetime | FieldType::Enum => {
+            format!("\"{name}\" TEXT")
+        }
         FieldType::Relation => format!(
             "\"{name}\" INTEGER REFERENCES \"{}\"(id) ON DELETE SET NULL",
             cfg.sql(f.table.as_deref().unwrap_or_default())
@@ -171,6 +173,12 @@ pub fn insert(
         let label = f.label.as_deref().unwrap_or(name);
         let raw = form.get(name).map(|s| s.trim()).unwrap_or("");
         let value = parse_value(f.kind, raw).map_err(|e| format!("{label}: {e}"))?;
+        if let (FieldType::Enum, Value::Text(v)) = (f.kind, &value) {
+            if f.option(v).is_none() {
+                let allowed: Vec<_> = f.options().iter().map(|o| o.value.to_string()).collect();
+                return Err(format!("{label}: '{v}' is not one of {}", allowed.join(", ")));
+            }
+        }
         if let (Some(target), Value::Integer(id)) = (&f.table, &value) {
             if get(conn, cfg, target, *id).map_err(|e| e.to_string())?.is_none() {
                 return Err(format!("{label}: {} #{id} does not exist", cfg.table_label(target)));
@@ -196,7 +204,7 @@ fn parse_value(kind: FieldType, raw: &str) -> Result<Value, String> {
         return Ok(Value::Null);
     }
     match kind {
-        FieldType::String => Ok(Value::Text(raw.to_string())),
+        FieldType::String | FieldType::Enum => Ok(Value::Text(raw.to_string())),
         FieldType::Relation => {
             raw.parse::<i64>().map(Value::Integer).map_err(|_| "invalid reference".into())
         }
@@ -281,4 +289,19 @@ pub fn relation_labels(conn: &Connection, cfg: &App, table: &str) -> Result<RelL
         }
     }
     Ok(out)
+}
+
+/// Number of rows of `table` per value of the link column `col`
+/// (used to show how many children each row has).
+pub fn count_by(conn: &Connection, cfg: &App, table: &str, col: &str) -> Result<HashMap<i64, i64>> {
+    if col == "parent_id" && cfg.tables[table].parent.is_none() {
+        return Ok(HashMap::new());
+    }
+    let sql = format!(
+        "SELECT \"{col}\", COUNT(*) FROM \"{}\" WHERE \"{col}\" IS NOT NULL GROUP BY 1",
+        cfg.sql(table)
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }

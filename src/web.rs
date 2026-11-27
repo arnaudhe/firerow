@@ -12,6 +12,7 @@ use axum::{
     routing::{get, post},
 };
 use maud::{DOCTYPE, Markup, PreEscaped, html};
+use indexmap::IndexMap;
 use rusqlite::Connection;
 
 use crate::auth::{self, Sessions};
@@ -201,10 +202,14 @@ fn return_url(uri: &Uri) -> String {
 
 const CSS: &str = r#"
 :root { --bg:#f7f7f8; --fg:#1d1d1f; --muted:#6b6b73; --line:#dcdce0; --card:#fff;
-        --accent:#c2410c; --accent-bg:#fff1e8; --err:#b91c1c; }
+        --accent:#c2410c; --accent-bg:#fff1e8; --err:#b91c1c;
+        --c-blue:#2563eb; --c-green:#16a34a; --c-orange:#ea580c; --c-purple:#7c3aed; --c-red:#dc2626;
+        --c-teal:#0d9488; --c-pink:#db2777; --c-yellow:#ca8a04; --c-gray:#6b7280; }
 @media (prefers-color-scheme: dark) {
   :root { --bg:#16161a; --fg:#e8e8ea; --muted:#9a9aa3; --line:#33333a; --card:#1f1f24;
-          --accent:#fb923c; --accent-bg:#3a2315; --err:#f87171; }
+          --accent:#fb923c; --accent-bg:#3a2315; --err:#f87171;
+          --c-blue:#60a5fa; --c-green:#4ade80; --c-orange:#fb923c; --c-purple:#a78bfa; --c-red:#f87171;
+          --c-teal:#2dd4bf; --c-pink:#f472b6; --c-yellow:#facc15; --c-gray:#9ca3af; }
 }
 * { box-sizing: border-box; }
 body { margin:0; font:15px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
@@ -235,14 +240,51 @@ h1 { font-size:1.35rem; margin:0 0 1rem; } h2 { font-size:1.05rem; margin:1.4rem
 table.data { border-collapse:collapse; background:var(--card); width:100%; }
 table.data th, table.data td { border-bottom:1px solid var(--line); padding:.4rem .6rem; text-align:left; }
 table.data th { font-size:.8rem; text-transform:uppercase; letter-spacing:.03em; color:var(--muted); }
-.columns { display:flex; gap:.8rem; overflow-x:auto; align-items:flex-start; padding-bottom:1rem; }
-.col { flex:0 0 260px; background:var(--card); border:1px solid var(--line); border-radius:8px; }
-.col h3 { margin:0; padding:.5rem .7rem; font-size:.8rem; text-transform:uppercase;
-          letter-spacing:.03em; color:var(--muted); border-bottom:1px solid var(--line); }
-.col ul { list-style:none; margin:0; padding:.3rem 0; }
-.col li a { display:block; padding:.3rem .7rem; color:var(--fg); }
-.col li a.sel { background:var(--accent-bg); color:var(--accent); font-weight:600; }
-.col .empty { padding:.4rem .7rem; color:var(--muted); font-style:italic; }
+.columns { display:flex; gap:1rem; overflow-x:auto; align-items:flex-start; padding:.2rem .2rem 1.2rem; }
+.col { flex:0 0 290px; background:var(--card); border:1px solid var(--line); border-radius:12px;
+       box-shadow:0 1px 2px rgba(0,0,0,.04), 0 4px 14px rgba(0,0,0,.04); overflow:hidden; }
+.col.detail { flex-basis:340px; }
+.col-head { display:flex; justify-content:space-between; align-items:flex-start; gap:.5rem;
+            padding:.7rem .8rem .6rem; border-bottom:1px solid var(--line); }
+.col-title { font-size:.78rem; font-weight:700; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
+.col-via { font-size:.75rem; color:var(--muted); font-style:italic; margin-top:.1rem; }
+.detail-title { font-size:1.05rem; font-weight:650; margin-top:.15rem; }
+.pill { display:inline-block; min-width:1.4rem; text-align:center; font-size:.72rem; font-weight:600;
+        padding:.05rem .4rem; border-radius:999px; background:var(--bg); color:var(--muted);
+        border:1px solid var(--line); margin-left:.4rem; vertical-align:1px; }
+details.fieldmenu > summary { list-style:none; cursor:pointer; color:var(--muted); padding:.15rem;
+        border-radius:6px; display:flex; }
+details.fieldmenu > summary::-webkit-details-marker { display:none; }
+details.fieldmenu > summary:hover, details.fieldmenu[open] > summary { color:var(--accent); background:var(--accent-bg); }
+.col-head:has(details[open]) { flex-wrap:wrap; }
+details.fieldmenu[open] { flex-basis:100%; display:flex; flex-direction:column; align-items:flex-end; }
+.chips { display:flex; flex-wrap:wrap; gap:.3rem; padding-top:.5rem; width:100%; }
+.chip { cursor:pointer; user-select:none; }
+.chip input { position:absolute; opacity:0; pointer-events:none; }
+.chip span { display:inline-block; font-size:.78rem; padding:.15rem .55rem; border-radius:999px;
+             border:1px solid var(--line); color:var(--muted); }
+.chip input:checked + span { background:var(--accent-bg); border-color:var(--accent); color:var(--accent); }
+.chip input:focus-visible + span { outline:2px solid var(--accent); }
+input.filter { width:calc(100% - 1.2rem); margin:.6rem .6rem 0; padding:.35rem .6rem; font-size:.88rem; }
+ul.items { list-style:none; margin:0; padding:.4rem; display:grid; gap:2px; }
+a.card-item { display:block; padding:.5rem .6rem; border-radius:8px; color:var(--fg); border-left:3px solid transparent; }
+a.card-item:hover { background:var(--bg); text-decoration:none; }
+a.card-item.sel { background:var(--accent-bg); border-left-color:var(--accent); }
+a.card-item.sel .item-label { color:var(--accent); }
+.item-top { display:flex; align-items:center; gap:.3rem; }
+.item-label { flex:1; font-weight:550; min-width:0; overflow-wrap:anywhere; }
+.chev { color:var(--muted); font-size:1.1rem; line-height:1; }
+.item-meta { display:flex; flex-wrap:wrap; gap:.2rem .7rem; font-size:.8rem; color:var(--muted); }
+.item-meta:has(.meta:not([hidden])) { margin-top:.25rem; }
+.meta .k { opacity:.75; margin-right:.25rem; }
+.meta .k::after { content:":"; }
+.badge { display:inline-block; font-size:.75rem; font-weight:600; padding:.05rem .5rem; border-radius:999px;
+         color:var(--c); background:color-mix(in srgb, var(--c) 14%, transparent);
+         border:1px solid color-mix(in srgb, var(--c) 35%, transparent); }
+.col .empty { padding:.8rem; color:var(--muted); font-style:italic; text-align:center; }
+.col table.data th, .col table.data td { padding:.45rem .8rem; }
+.detail-foot { padding:.6rem .8rem; }
+.tree .tmeta { margin-left:.5rem; font-size:.85rem; color:var(--muted); }
 .col form { border-top:1px solid var(--line); }
 .tree ul { list-style:none; padding-left:1.1rem; margin:.2rem 0; border-left:1px dashed var(--line); }
 .tree > ul { padding-left:0; border:0; }
@@ -260,6 +302,34 @@ button { background:var(--accent); border-color:var(--accent); color:#fff; curso
 .crumbs { margin-bottom:.6rem; color:var(--muted); }
 .cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:.8rem; }
 .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:.8rem; }
+"#;
+
+const ICON_SLIDERS: &str = r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>"#;
+
+/// Columns view: field chips (remembered per browser) and the filter box.
+const JS: &str = r#"
+document.querySelectorAll('.col[data-key]').forEach(col => {
+  const key = 'firerow:fields:' + col.dataset.key;
+  const boxes = [...col.querySelectorAll('.chips input')];
+  const apply = () => {
+    const on = new Set(boxes.filter(b => b.checked).map(b => b.value));
+    col.querySelectorAll('.meta[data-f]').forEach(e => { e.hidden = !on.has(e.dataset.f); });
+  };
+  try {
+    const saved = JSON.parse(localStorage.getItem(key));
+    if (Array.isArray(saved)) boxes.forEach(b => { b.checked = saved.includes(b.value); });
+  } catch (e) {}
+  boxes.forEach(b => b.addEventListener('change', () => {
+    apply();
+    try { localStorage.setItem(key, JSON.stringify(boxes.filter(x => x.checked).map(x => x.value))); } catch (e) {}
+  }));
+  apply();
+  const filter = col.querySelector('input.filter');
+  if (filter) filter.addEventListener('input', () => {
+    const q = filter.value.trim().toLowerCase();
+    col.querySelectorAll('li.item').forEach(li => { li.hidden = q !== '' && !li.textContent.toLowerCase().includes(q); });
+  });
+});
 "#;
 
 /// Page skeleton: a top bar with the apps as tabs, then a bar with the views
@@ -307,6 +377,7 @@ fn layout(
                     }
                 }
                 main { (body) }
+                script { (PreEscaped(JS)) }
             }
         }
     }
@@ -330,7 +401,7 @@ fn fixed_value(fixed: &Fixed, col: &str) -> Option<Option<i64>> {
 
 fn input_type(kind: FieldType) -> &'static str {
     match kind {
-        FieldType::String | FieldType::Relation => "text",
+        FieldType::String | FieldType::Relation | FieldType::Enum => "text",
         FieldType::Number => "number",
         FieldType::Date => "date",
         FieldType::Datetime => "datetime-local",
@@ -384,9 +455,15 @@ fn create_form(
             inputs.push(html! { input type="hidden" name=(name) value=(hidden_value(v)); });
             continue;
         }
-        let control = match &f.table {
-            Some(target) => row_select(cfg, conn, name, target, f.required, "—")?,
-            None => html! {
+        let control = match (&f.table, f.kind) {
+            (Some(target), _) => row_select(cfg, conn, name, target, f.required, "—")?,
+            (None, FieldType::Enum) => html! {
+                select name=(name) required[f.required] {
+                    @if !f.required { option value="" { "—" } }
+                    @for o in f.options() { option value=(o.value) { (o.label) } }
+                }
+            },
+            (None, _) => html! {
                 input type=(input_type(f.kind)) name=(name) required[f.required]
                     step=[(f.kind == FieldType::Number).then_some("any")];
             },
@@ -448,17 +525,43 @@ fn redirect_error(back: &str, msg: &str) -> Response {
 // ---------------------------------------------------------------------------
 // Values
 
-/// A field value; relations are rendered as links to the referenced row.
-fn cell(cfg: &App, row: &Row, i: usize, rels: &RelLabels) -> Markup {
+/// CSS color of an enum option: palette name or `#hex` (validated at load).
+fn color_css(color: &str) -> String {
+    if color.starts_with('#') { color.to_string() } else { format!("var(--c-{color})") }
+}
+
+fn badge(label: &str, color: &str) -> Markup {
+    html! { span.badge style={ "--c:" (color_css(color)) } { (label) } }
+}
+
+/// A field value: enums as colored badges, relations as the referenced row
+/// label (a link when `link` is set), datetimes without seconds.
+fn value(cfg: &App, table: &str, row: &Row, i: usize, rels: &RelLabels, link: bool) -> Markup {
+    use rusqlite::types::Value;
     let v = &row.values[i];
+    let f = cfg.tables[table].fields[i].field();
     match (rels.get(&i), v) {
-        (Some((target, labels)), rusqlite::types::Value::Integer(id)) => html! {
-            a href={ (cfg.base) "/t/" (target) "/" (id) } {
-                (labels.get(id).cloned().unwrap_or_else(|| format!("#{id}")))
+        (Some((target, labels)), Value::Integer(id)) => {
+            let label = labels.get(id).cloned().unwrap_or_else(|| format!("#{id}"));
+            if link {
+                html! { a href={ (cfg.base) "/t/" (target) "/" (id) } { (label) } }
+            } else {
+                html! { (label) }
             }
+        }
+        (_, Value::Text(t)) if f.kind == FieldType::Enum => match f.option(t) {
+            Some(o) => badge(o.label, o.color),
+            None => badge(t, "gray"),
         },
+        (_, Value::Text(t)) if f.kind == FieldType::Datetime => {
+            html! { (t.strip_suffix(":00").filter(|s| s.len() == 16).unwrap_or(t)) }
+        }
         _ => html! { (db::show(v)) },
     }
+}
+
+fn cell(cfg: &App, table: &str, row: &Row, i: usize, rels: &RelLabels) -> Markup {
+    value(cfg, table, row, i, rels, true)
 }
 
 fn fields_table(cfg: &App, conn: &Connection, table: &str, row: &Row) -> Result<Markup, AppError> {
@@ -469,7 +572,7 @@ fn fields_table(cfg: &App, conn: &Connection, table: &str, row: &Row) -> Result<
             @for (i, (name, def)) in t.fields.iter().enumerate() {
                 tr {
                     th { (def.field().label.unwrap_or_else(|| name.clone())) }
-                    td { (cell(cfg, row, i, &rels)) }
+                    td { (cell(cfg, table, row, i, &rels)) }
                 }
             }
         }
@@ -564,13 +667,13 @@ async fn view_page(
             sort.as_deref().map(|s| (s, *desc)),
             &here,
         )?,
-        ViewKind::Columns { path } => {
+        ViewKind::Columns { path, fields } => {
             let steps = cfg.resolve_path(path)?;
-            columns_view(cfg, &conn, &name, &steps, q.sel.as_deref())?
+            columns_view(cfg, &conn, &name, &steps, fields, q.sel.as_deref())?
         }
-        ViewKind::Tree { path, max_depth } => {
+        ViewKind::Tree { path, fields, max_depth } => {
             let steps = cfg.resolve_path(path)?;
-            tree_view(cfg, &conn, &steps, *max_depth, &here)?
+            tree_view(cfg, &conn, &steps, fields, *max_depth, &here)?
         }
     };
     let title = view.title.as_deref().unwrap_or(&name);
@@ -641,7 +744,7 @@ fn list_view(
                                 a href={ (cfg.base) "/t/" (ptable) "/" (pid) } { (plabel) }
                             } }
                         }
-                        @for (i, _) in &shown { td { (cell(cfg, r, *i, &rels)) } }
+                        @for (i, _) in &shown { td { (cell(cfg, table, r, *i, &rels)) } }
                     }
                 }
                 @if rows.is_empty() {
@@ -693,6 +796,7 @@ fn columns_view(
     conn: &Connection,
     view: &str,
     steps: &[Step],
+    fields: &IndexMap<String, Vec<String>>,
     sel: Option<&str>,
 ) -> Result<Markup, AppError> {
     let sel: Vec<i64> = sel
@@ -740,32 +844,78 @@ fn columns_view(
     };
 
     let mut rendered = vec![];
-    for c in &cols {
-        let t = &cfg.tables[&c.step.table];
+    for (i, c) in cols.iter().enumerate() {
+        let table = &c.step.table;
+        let t = &cfg.tables[table];
+        let rels = db::relation_labels(conn, cfg, table)?;
+        let shown: Vec<&String> = fields.get(table).map(|f| f.iter().collect()).unwrap_or_default();
+        // Number of rows each item leads to in the next column.
+        let next = step_at(cfg, steps, i + 1);
+        let counts = match &next {
+            Some(n) => db::count_by(conn, cfg, &n.table, n.link.as_deref().unwrap_or("parent_id"))?,
+            None => HashMap::new(),
+        };
         rendered.push(html! {
-            div.col {
-                h3 {
-                    (cfg.table_label(&c.step.table))
-                    @if let Some(v) = via(cfg, &c.step) { " · via " (v) }
+            div.col data-key={ (cfg.name) ":" (view) ":" (table) } {
+                div.col-head {
+                    div {
+                        span.col-title { (cfg.table_label(table)) }
+                        span.pill { (c.rows.len()) }
+                        @if let Some(v) = via(cfg, &c.step) { div.col-via { "via " (v) } }
+                    }
+                    details.fieldmenu {
+                        summary title="Fields to show" { (PreEscaped(ICON_SLIDERS)) }
+                        div.chips {
+                            @for (name, def) in &t.fields {
+                                label.chip {
+                                    input type="checkbox" value=(name) checked[shown.contains(&name)];
+                                    span { (def.field().label.unwrap_or_else(|| name.clone())) }
+                                }
+                            }
+                        }
+                    }
                 }
-                @if c.rows.is_empty() { div.empty { "empty" } }
-                ul {
+                @if c.rows.len() > 6 {
+                    input.filter type="search" placeholder="Filter…" aria-label="Filter";
+                }
+                @if c.rows.is_empty() { div.empty { "Nothing here yet" } }
+                ul.items {
                     @for r in &c.rows {
-                        li { a.sel[c.selected == Some(r.id)] href={ (cfg.base) "/v/" (view) "?sel=" (c.link_prefix) (r.id) } {
-                            (db::label(t, r))
+                        li.item { a.card-item.sel[c.selected == Some(r.id)] href={ (cfg.base) "/v/" (view) "?sel=" (c.link_prefix) (r.id) } {
+                            div.item-top {
+                                span.item-label { (db::label(t, r)) }
+                                @if let Some(n) = counts.get(&r.id) { span.pill { (n) } }
+                                @if next.is_some() { span.chev { "›" } }
+                            }
+                            div.item-meta {
+                                @for (fi, (name, def)) in t.fields.iter().enumerate() {
+                                    @if r.values[fi] != rusqlite::types::Value::Null {
+                                        @let f = def.field();
+                                        span.meta data-f=(name) hidden[!shown.contains(&name)] {
+                                            @if f.kind != FieldType::Enum {
+                                                span.k { (f.label.unwrap_or_else(|| name.clone())) }
+                                            }
+                                            (value(cfg, table, r, fi, &rels, false))
+                                        }
+                                    }
+                                }
+                            }
                         } }
                     }
                 }
-                (create_form(cfg, conn, &c.step.table, &c.fixed, &c.here)?)
+                (create_form(cfg, conn, table, &c.fixed, &c.here)?)
             }
         });
     }
     let detail = match &detail {
         Some((table, row)) => Some(html! {
-            div.col {
-                h3 { (cfg.table_label(table)) " #" (row.id) }
+            div.col.detail {
+                div.col-head { div {
+                    span.col-title { (cfg.table_label(table)) }
+                    div.detail-title { (db::label(&cfg.tables[table], row)) }
+                } }
                 (fields_table(cfg, conn, table, row)?)
-                div.empty { a href={ (cfg.base) "/t/" (table) "/" (row.id) } { "Open record →" } }
+                div.detail-foot { a href={ (cfg.base) "/t/" (table) "/" (row.id) } { "Open record →" } }
             }
         }),
         None => None,
@@ -783,6 +933,7 @@ fn tree_view(
     cfg: &App,
     conn: &Connection,
     steps: &[Step],
+    fields: &IndexMap<String, Vec<String>>,
     max_depth: usize,
     here: &str,
 ) -> Result<Markup, AppError> {
@@ -791,7 +942,7 @@ fn tree_view(
     let root = &steps[0];
     let rows = db::fetch(conn, cfg, &root.table, filter, None)?;
     Ok(html! {
-        div.tree { (tree_level(cfg, conn, steps, 0, root, &rows, max_depth)?) }
+        div.tree { (tree_level(cfg, conn, steps, fields, 0, root, &rows, max_depth)?) }
         (create_form(cfg, conn, &root.table, &fixed, here)?)
     })
 }
@@ -800,6 +951,7 @@ fn tree_level(
     cfg: &App,
     conn: &Connection,
     steps: &[Step],
+    fields: &IndexMap<String, Vec<String>>,
     depth: usize,
     step: &Step,
     rows: &[Row],
@@ -807,12 +959,17 @@ fn tree_level(
 ) -> Result<Markup, AppError> {
     let t = &cfg.tables[&step.table];
     let next = step_at(cfg, steps, depth + 1);
+    let rels = db::relation_labels(conn, cfg, &step.table)?;
+    let shown: Vec<usize> = fields
+        .get(&step.table)
+        .map(|f| f.iter().filter_map(|n| t.fields.get_index_of(n)).collect())
+        .unwrap_or_default();
     let mut items = vec![];
     for r in rows {
         let children = match (&next, depth + 1 < max_depth) {
             (Some(ns), true) => {
                 let kids = db::fetch(conn, cfg, &ns.table, under(ns, r.id).0, None)?;
-                if kids.is_empty() { None } else { Some(tree_level(cfg, conn, steps, depth + 1, ns, &kids, max_depth)?) }
+                if kids.is_empty() { None } else { Some(tree_level(cfg, conn, steps, fields, depth + 1, ns, &kids, max_depth)?) }
             }
             _ => None,
         };
@@ -821,6 +978,11 @@ fn tree_level(
                 a href={ (cfg.base) "/t/" (step.table) "/" (r.id) } { (db::label(t, r)) }
                 span.kind { (cfg.table_label(&step.table)) }
                 @if let Some(v) = via(cfg, step) { span.via { "via " (v) } }
+                @for fi in &shown {
+                    @if r.values[*fi] != rusqlite::types::Value::Null {
+                        span.tmeta { (value(cfg, &step.table, r, *fi, &rels, true)) }
+                    }
+                }
                 @if let Some(c) = children { (c) }
             }
         });

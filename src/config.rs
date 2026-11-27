@@ -113,12 +113,64 @@ pub struct Field {
     pub required: bool,
     /// Target table of a `relation` field.
     pub table: Option<String>,
+    /// Allowed values of an `enum` field.
+    pub values: Option<Vec<EnumValue>>,
+}
+
+/// An enum value: `draft` or `{ value: draft, label: Draft, color: gray }`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum EnumValue {
+    Short(String),
+    Full {
+        value: String,
+        label: Option<String>,
+        color: Option<String>,
+    },
+}
+
+/// Colors usable for enum values (any other value must be `#rgb` / `#rrggbb`).
+pub const PALETTE: &[&str] = &["blue", "green", "orange", "purple", "red", "teal", "pink", "yellow", "gray"];
+
+/// A resolved enum option.
+pub struct EnumOption<'a> {
+    pub value: &'a str,
+    pub label: &'a str,
+    pub color: &'a str,
+}
+
+impl Field {
+    /// Options of an enum field, with default labels and colors.
+    pub fn options(&self) -> Vec<EnumOption<'_>> {
+        self.values
+            .iter()
+            .flatten()
+            .enumerate()
+            .map(|(i, v)| {
+                let auto = PALETTE[i % (PALETTE.len() - 1)];
+                match v {
+                    EnumValue::Short(s) => EnumOption { value: s, label: s, color: auto },
+                    EnumValue::Full { value, label, color } => EnumOption {
+                        value,
+                        label: label.as_deref().unwrap_or(value),
+                        color: color.as_deref().unwrap_or(auto),
+                    },
+                }
+            })
+            .collect()
+    }
+
+    pub fn option(&self, value: &str) -> Option<EnumOption<'_>> {
+        self.options().into_iter().find(|o| o.value == value)
+    }
 }
 
 impl FieldDef {
     pub fn field(&self) -> Field {
         match self {
-            FieldDef::Short(kind) => Field { kind: *kind, label: None, required: false, table: None },
+            FieldDef::Short(kind) => {
+                Field { kind: *kind, label: None, required: false, table: None, values: None }
+            }
             FieldDef::Full(f) => f.clone(),
         }
     }
@@ -133,6 +185,9 @@ pub enum FieldType {
     Datetime,
     /// Reference to a row of another (or the same) table.
     Relation,
+    /// One value among a list defined in the config.
+    #[serde(alias = "select", alias = "category")]
+    Enum,
 }
 
 /// One step of a `columns` / `tree` path, resolved against the schema.
@@ -165,10 +220,18 @@ pub enum ViewKind {
     },
     /// Miller columns: select a row in a column to see its children in the next.
     /// If the last table of the path is recursive, columns keep going.
-    Columns { path: Vec<String> },
+    Columns {
+        path: Vec<String>,
+        /// Fields shown under each row, by table (the viewer can change them).
+        #[serde(default)]
+        fields: IndexMap<String, Vec<String>>,
+    },
     /// Nested tree following the path (and recursion of the last table).
     Tree {
         path: Vec<String>,
+        /// Fields shown next to each row, by table.
+        #[serde(default)]
+        fields: IndexMap<String, Vec<String>>,
         #[serde(default = "default_depth")]
         max_depth: usize,
     },
@@ -182,7 +245,7 @@ impl ViewKind {
     pub fn tables(&self) -> Vec<&str> {
         match self {
             ViewKind::List { table, .. } => vec![table.as_str()],
-            ViewKind::Columns { path } | ViewKind::Tree { path, .. } => {
+            ViewKind::Columns { path, .. } | ViewKind::Tree { path, .. } => {
                 path.iter().map(String::as_str).collect()
             }
         }
@@ -312,6 +375,32 @@ impl App {
                     }
                     _ => {}
                 }
+                match (f.kind, &f.values) {
+                    (FieldType::Enum, None) => bail!("table '{name}': enum field '{field}' needs 'values'"),
+                    (FieldType::Enum, Some(_)) => {
+                        let opts = f.options();
+                        if opts.is_empty() {
+                            bail!("table '{name}': enum field '{field}' has no values");
+                        }
+                        for (i, o) in opts.iter().enumerate() {
+                            if o.value.is_empty() || opts[..i].iter().any(|p| p.value == o.value) {
+                                bail!("table '{name}': field '{field}': empty or duplicate value '{}'", o.value);
+                            }
+                            let hex = o.color.len() > 1 && o.color.len() <= 7
+                                && o.color.starts_with('#')
+                                && o.color[1..].chars().all(|c| c.is_ascii_hexdigit());
+                            if !hex && !PALETTE.contains(&o.color) {
+                                bail!(
+                                    "table '{name}': field '{field}': color '{}' must be #hex or one of {}",
+                                    o.color,
+                                    PALETTE.join(", ")
+                                );
+                            }
+                        }
+                    }
+                    (_, Some(_)) => bail!("table '{name}': field '{field}': 'values' is only for enum fields"),
+                    _ => {}
+                }
             }
             if let Some(parent) = &table.parent {
                 if !self.tables.contains_key(parent) {
@@ -322,8 +411,18 @@ impl App {
         for (vname, view) in &self.views {
             check_ident("view", vname)?;
             match &view.kind {
-                ViewKind::Columns { path } | ViewKind::Tree { path, .. } => {
-                    self.resolve_path(path).with_context(|| format!("view '{vname}'"))?;
+                ViewKind::Columns { path, fields } | ViewKind::Tree { path, fields, .. } => {
+                    let steps = self.resolve_path(path).with_context(|| format!("view '{vname}'"))?;
+                    for (table, list) in fields {
+                        if !steps.iter().any(|s| &s.table == table) {
+                            bail!("view '{vname}': fields given for '{table}', which is not in the path");
+                        }
+                        for f in list {
+                            if !self.tables[table].fields.contains_key(f) {
+                                bail!("view '{vname}': unknown field '{f}' in table '{table}'");
+                            }
+                        }
+                    }
                 }
                 ViewKind::List { table, .. } if !self.tables.contains_key(table) => {
                     bail!("view '{vname}': unknown table '{table}'");
