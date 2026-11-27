@@ -27,7 +27,7 @@ pub enum Filter<'a> {
 fn column_def(cfg: &App, name: &str, f: &Field) -> String {
     match f.kind {
         FieldType::Number => format!("\"{name}\" NUMERIC"),
-        FieldType::String | FieldType::Date | FieldType::Datetime | FieldType::Enum => {
+        FieldType::String | FieldType::Date | FieldType::Datetime | FieldType::Enum | FieldType::Url => {
             format!("\"{name}\" TEXT")
         }
         FieldType::Relation => format!(
@@ -205,6 +205,7 @@ fn parse_value(kind: FieldType, raw: &str) -> Result<Value, String> {
     }
     match kind {
         FieldType::String | FieldType::Enum => Ok(Value::Text(raw.to_string())),
+        FieldType::Url => parse_url(raw).map(Value::Text),
         FieldType::Relation => {
             raw.parse::<i64>().map(Value::Integer).map_err(|_| "invalid reference".into())
         }
@@ -224,6 +225,32 @@ fn parse_value(kind: FieldType, raw: &str) -> Result<Value, String> {
             .map(|d| Value::Text(d.format("%Y-%m-%d %H:%M:%S").to_string()))
             .ok_or_else(|| "expected a datetime YYYY-MM-DD HH:MM".into()),
     }
+}
+
+/// Accepts `http(s)://…` addresses; a bare `example.org/page` gets `https://`.
+/// Other schemes (`javascript:`, `data:`…) are refused.
+fn parse_url(raw: &str) -> Result<String, String> {
+    if raw.chars().any(char::is_whitespace) {
+        return Err("a URL cannot contain spaces".into());
+    }
+    let url = match raw.split_once("://") {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") => {
+            format!("{}://{rest}", scheme.to_ascii_lowercase())
+        }
+        Some(_) => return Err("only http and https URLs are allowed".into()),
+        None => {
+            // `mailto:x`, `javascript:x`… (a scheme has no dot); `host.tld:8080` is fine.
+            if raw.split_once(':').is_some_and(|(before, _)| !before.contains('.')) {
+                return Err("only http and https URLs are allowed".into());
+            }
+            format!("https://{raw}")
+        }
+    };
+    let host = url.split_once("://").map_or("", |(_, r)| r);
+    if host.is_empty() || host.starts_with('/') {
+        return Err("missing host".into());
+    }
+    Ok(url)
 }
 
 /// Formats a value for display.
@@ -304,4 +331,23 @@ pub fn count_by(conn: &Connection, cfg: &App, table: &str, col: &str) -> Result<
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_url;
+
+    #[test]
+    fn urls() {
+        assert_eq!(parse_url("https://example.org/a").unwrap(), "https://example.org/a");
+        assert_eq!(parse_url("HTTP://Example.org").unwrap(), "http://Example.org");
+        assert_eq!(parse_url("example.org/page").unwrap(), "https://example.org/page");
+        assert_eq!(parse_url("example.org:8080").unwrap(), "https://example.org:8080");
+        assert!(parse_url("javascript:alert(1)").is_err());
+        assert!(parse_url("JavaScript://x").is_err());
+        assert!(parse_url("data:text/html,x").is_err());
+        assert!(parse_url("mailto:a@b.c").is_err());
+        assert!(parse_url("https://").is_err());
+        assert!(parse_url("a b.org").is_err());
+    }
 }

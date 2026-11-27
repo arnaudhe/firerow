@@ -141,7 +141,12 @@ L'interface affiche les applications en onglets dans le bandeau du haut et,
 en dessous, les vues de l'application courante.
 
 Types de champs : `string`, `number`, `date` (`YYYY-MM-DD`), `datetime` (`YYYY-MM-DD HH:MM:SS`)
-`relation` (avec `table: <cible>`) et `enum` (alias `select`, `category`).
+`relation` (avec `table: <cible>`), `enum` (alias `select`, `category`) et `url`.
+
+Un champ `url` s'affiche comme un lien cliquable (ouvert dans un nouvel onglet,
+sans le `https://`, raccourci s'il est long). Seules les adresses `http` et
+`https` sont acceptées ; une adresse saisie sans schéma (`example.org/page`)
+reçoit `https://`.
 
 ### Champs à valeurs (`enum`)
 

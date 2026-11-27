@@ -33,6 +33,7 @@ apps:
         fields:
           name: { type: string, required: true }
           city: string
+          website: url              # clickable link (http/https)
 
       year:                       # standalone table, linked from events
         label: Years

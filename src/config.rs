@@ -229,6 +229,8 @@ pub enum FieldType {
     /// One value among a list defined in the config.
     #[serde(alias = "select", alias = "category")]
     Enum,
+    /// Web address (http or https), shown as a clickable link.
+    Url,
 }
 
 /// One step of a `columns` / `tree` path, resolved against the schema.

@@ -361,6 +361,8 @@ table.grid tbody tr { cursor:pointer; transition:background .1s; }
 table.grid tbody tr:hover td { background:var(--bg); }
 table.grid .num { text-align:right; font-variant-numeric:tabular-nums; }
 table.grid td.first a { color:var(--fg); font-weight:600; }
+a.ext { white-space:nowrap; }
+.ext { overflow-wrap:anywhere; }
 table.grid tbody tr:hover td.first a { color:var(--accent); }
 .tempty { padding:1.6rem 1rem; text-align:center; color:var(--muted); font-style:italic; }
 .tcard-foot { border-top:1px solid var(--line); padding:.15rem .3rem; }
@@ -604,6 +606,7 @@ fn fixed_value(fixed: &Fixed, col: &str) -> Option<Option<i64>> {
 fn input_type(kind: FieldType) -> &'static str {
     match kind {
         FieldType::String | FieldType::Relation | FieldType::Enum => "text",
+        FieldType::Url => "url",
         FieldType::Number => "number",
         FieldType::Date => "date",
         FieldType::Datetime => "datetime-local",
@@ -764,6 +767,22 @@ fn value(cfg: &App, table: &str, row: &Row, i: usize, rels: &RelLabels, link: bo
             Some(o) => badge(o.label, o.color),
             None => badge(t, "gray"),
         },
+        (_, Value::Text(t)) if f.kind == FieldType::Url => {
+            // Shown without the scheme and trailing slash, shortened if long.
+            let short = t.split_once("://").map_or(t.as_str(), |(_, r)| r).trim_end_matches('/');
+            let short = if short.chars().count() > 48 {
+                format!("{}…", short.chars().take(47).collect::<String>())
+            } else {
+                short.to_string()
+            };
+            // Only http(s) URLs are stored, so the link is safe to follow.
+            let safe = t.starts_with("http://") || t.starts_with("https://");
+            if link && safe {
+                html! { a.ext href=(t) target="_blank" rel="noopener noreferrer" title=(t) { (short) " ↗" } }
+            } else {
+                html! { span.ext title=(t) { (short) } }
+            }
+        }
         (_, Value::Text(t)) if f.kind == FieldType::Datetime => {
             html! { (t.strip_suffix(":00").filter(|s| s.len() == 16).unwrap_or(t)) }
         }

@@ -4,9 +4,9 @@
 
 org:
   site:
-    - { _id: lyon,     name: Halle Tony Garnier, city: Lyon }
-    - { _id: paris,    name: Parc des Expositions, city: Paris }
-    - { _id: bordeaux, name: Hangar 14, city: Bordeaux }
+    - { _id: lyon,     name: Halle Tony Garnier, city: Lyon, website: https://www.halle-tony-garnier.com }
+    - { _id: paris,    name: Parc des Expositions, city: Paris, website: https://www.paris-expo.example/salons/2026 }
+    - { _id: bordeaux, name: Hangar 14, city: Bordeaux, website: hangar14.example }
 
   year:
     - { _id: y2025, year: 2025, budget: 180000 }
