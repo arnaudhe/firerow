@@ -189,7 +189,10 @@ colonnes manquantes sont créées (rien n'est jamais supprimé).
 | `tree`    | arbre imbriqué le long de `path`, avec récursion de la dernière table jusqu'à `max_depth` |
 
 Pour `columns` et `tree`, `fields: { <table>: [champs…] }` choisit les champs
-affichés sous (ou à côté de) chaque ligne. Dans la vue colonnes, chaque colonne
+affichés sous (ou à côté de) chaque ligne. Dans la vue colonnes, cliquer sur une ligne affiche ses enfants dans la colonne
+suivante ; dans la dernière colonne, cela ouvre directement sa fiche dans la
+modale. La flèche ↗ de chaque ligne (au survol) ouvre sa fiche, quelle que soit
+la colonne. Chaque colonne
 a un bouton de réglage pour activer ou masquer des champs ; ce choix est
 mémorisé dans le navigateur. Les colonnes affichent aussi le nombre d'éléments
 enfants de chaque ligne et, au-delà de 6 lignes, un champ de filtre.
@@ -211,8 +214,8 @@ table par lien entrant : les enfants (`parent`) et les lignes qui la
 référencent via un champ `relation`.
 
 Dans les vues, la fiche s'ouvre dans une fenêtre modale (clic sur une ligne de
-table, un lien vers une ligne, un nœud d'arbre ou « Open record » dans les
-colonnes). Les liens de la modale y restent ; l'URL de la page garde
+table, un lien vers une ligne, un nœud d'arbre, la flèche ↗ ou la dernière
+colonne d'une vue colonnes). Les liens de la modale y restent ; l'URL de la page garde
 `?open=<fiche>`, si bien qu'un rechargement ou une création faite depuis la
 modale la rouvre. « Open page ↗ » ouvre la fiche en pleine page ; sans
 JavaScript, les liens mènent directement à la page de la fiche.

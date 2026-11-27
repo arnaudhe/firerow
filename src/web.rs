@@ -262,12 +262,10 @@ table.data th { font-size:.8rem; text-transform:uppercase; letter-spacing:.03em;
 .columns { display:flex; gap:1rem; overflow-x:auto; align-items:flex-start; padding:.2rem .2rem 1.2rem; }
 .col { flex:0 0 290px; background:var(--card); border:1px solid var(--line); border-radius:12px;
        box-shadow:0 1px 2px rgba(0,0,0,.04), 0 4px 14px rgba(0,0,0,.04); overflow:hidden; }
-.col.detail { flex-basis:340px; }
 .col-head { display:flex; justify-content:space-between; align-items:flex-start; gap:.5rem;
             padding:.7rem .8rem .6rem; border-bottom:1px solid var(--line); }
 .col-title { font-size:.78rem; font-weight:700; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
 .col-via { font-size:.75rem; color:var(--muted); font-style:italic; margin-top:.1rem; }
-.detail-title { font-size:1.05rem; font-weight:650; margin-top:.15rem; }
 .pill { display:inline-block; min-width:1.4rem; text-align:center; font-size:.72rem; font-weight:600;
         padding:.05rem .4rem; border-radius:999px; background:var(--bg); color:var(--muted);
         border:1px solid var(--line); margin-left:.4rem; vertical-align:1px; }
@@ -286,10 +284,18 @@ details.fieldmenu[open] { flex-basis:100%; display:flex; flex-direction:column; 
 .chip input:focus-visible + span { outline:2px solid var(--accent); }
 input.filter { width:calc(100% - 1.2rem); margin:.6rem .6rem 0; padding:.35rem .6rem; font-size:.88rem; }
 ul.items { list-style:none; margin:0; padding:.4rem; display:grid; gap:2px; }
-a.card-item { display:block; padding:.5rem .6rem; border-radius:8px; color:var(--fg); border-left:3px solid transparent; }
-a.card-item:hover { background:var(--bg); text-decoration:none; }
-a.card-item.sel { background:var(--accent-bg); border-left-color:var(--accent); }
-a.card-item.sel .item-label { color:var(--accent); }
+li.item { display:flex; align-items:flex-start; border-radius:8px; border-left:3px solid transparent; }
+li.item:hover { background:var(--bg); }
+li.item.sel { background:var(--accent-bg); border-left-color:var(--accent); }
+li.item.sel .item-label { color:var(--accent); }
+a.card-item { display:block; flex:1; min-width:0; padding:.5rem .3rem .5rem .6rem; color:var(--fg); }
+a.card-item:hover { text-decoration:none; }
+a.open { display:flex; padding:.5rem .55rem; margin:.1rem .1rem 0 0; border-radius:6px; color:var(--muted);
+         opacity:0; transition:opacity .1s; }
+li.item:hover a.open, li.item.sel a.open, a.open:focus-visible { opacity:1; }
+a.open:hover { color:var(--accent); background:var(--card); }
+@media (hover: none) { a.open { opacity:.7; } }
+a.card-item:focus-visible, a.open:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; border-radius:6px; }
 .item-top { display:flex; align-items:center; gap:.3rem; }
 .item-label { flex:1; font-weight:550; min-width:0; overflow-wrap:anywhere; }
 .chev { color:var(--muted); font-size:1.1rem; line-height:1; }
@@ -301,8 +307,6 @@ a.card-item.sel .item-label { color:var(--accent); }
          color:var(--c); background:color-mix(in srgb, var(--c) 14%, transparent);
          border:1px solid color-mix(in srgb, var(--c) 35%, transparent); }
 .col .empty { padding:.8rem; color:var(--muted); font-style:italic; text-align:center; }
-.col table.data th, .col table.data td { padding:.45rem .8rem; }
-.detail-foot { padding:.6rem .8rem; }
 .tree .tmeta { margin-left:.5rem; font-size:.85rem; color:var(--muted); }
 .col form { border-top:1px solid var(--line); }
 .tree ul { list-style:none; padding-left:1.1rem; margin:.2rem 0; border-left:1px dashed var(--line); }
@@ -357,7 +361,6 @@ dl.record > div { border-left:2px solid var(--line); padding:.1rem 0 .1rem .85re
 dl.record dt { font-size:.72rem; font-weight:650; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
 dl.record dd { margin:.25rem 0 0; font-size:1.02rem; overflow-wrap:anywhere; }
 dl.record dd.none { color:var(--muted); }
-.col dl.record { grid-template-columns:1fr; gap:.9rem; margin:0; padding:.9rem 1rem; }
 /* record modal */
 dialog#record-modal { width:min(980px, 94vw); max-height:88vh; padding:0; border:1px solid var(--line);
        border-radius:14px; background:var(--bg); color:var(--fg); box-shadow:0 24px 60px rgba(0,0,0,.25); }
@@ -374,6 +377,8 @@ button.modal-close:hover { background:var(--bg); color:var(--fg); }
 .modal-body { overflow:auto; padding:1.2rem 1.4rem .4rem; }
 .modal-body dl.record { margin-top:1rem; }
 "#;
+
+const ICON_OPEN: &str = r#"<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>"#;
 
 const ICON_SLIDERS: &str = r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>"#;
 
@@ -1088,14 +1093,6 @@ fn columns_view(
         }
         i += 1;
     }
-    // When the path ends on a selected row, show its fields in a last column.
-    let detail = match cols.last() {
-        Some(Column { step, selected: Some(id), .. }) => {
-            db::get(conn, cfg, &step.table, *id)?.map(|r| (step.table.clone(), r))
-        }
-        _ => None,
-    };
-
     let mut rendered = vec![];
     for (i, c) in cols.iter().enumerate() {
         let table = &c.step.table;
@@ -1135,7 +1132,13 @@ fn columns_view(
                 @if c.rows.is_empty() { div.empty { "Nothing here yet" } }
                 ul.items {
                     @for r in &c.rows {
-                        li.item { a.card-item.sel[c.selected == Some(r.id)] href={ (cfg.base) "/v/" (view) "?sel=" (c.link_prefix) (r.id) } {
+                        @let record = format!("{}/t/{table}/{}", cfg.base, r.id);
+                        // With a next column, an item selects; in the last one, it opens its details.
+                        @let href = match next {
+                            Some(_) => format!("{}/v/{view}?sel={}{}", cfg.base, c.link_prefix, r.id),
+                            None => record.clone(),
+                        };
+                        li.item.sel[c.selected == Some(r.id) && next.is_some()] { a.card-item href=(href) {
                             div.item-top {
                                 span.item-label { (db::label(t, r)) }
                                 @if let Some(n) = counts.get(&r.id) { span.pill { (n) } }
@@ -1154,30 +1157,18 @@ fn columns_view(
                                     }
                                 }
                             }
-                        } }
+                        }
+                        a.open href=(record) title="Open details" aria-label="Open details" { (PreEscaped(ICON_OPEN)) }
+                        }
                     }
                 }
                 (create_form(cfg, conn, table, &c.fixed, &c.here)?)
             }
         });
     }
-    let detail = match &detail {
-        Some((table, row)) => Some(html! {
-            div.col.detail {
-                div.col-head { div {
-                    span.col-title { (cfg.table_label(table)) }
-                    div.detail-title { (db::label(&cfg.tables[table], row)) }
-                } }
-                (record_fields(cfg, conn, table, row)?)
-                div.detail-foot { a href={ (cfg.base) "/t/" (table) "/" (row.id) } { "Open record →" } }
-            }
-        }),
-        None => None,
-    };
     Ok(html! {
         div.columns {
             @for c in rendered { (c) }
-            @if let Some(d) = detail { (d) }
         }
     })
 }
