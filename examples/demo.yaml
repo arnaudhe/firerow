@@ -170,6 +170,8 @@ apps:
           name: { type: string, required: true }
           birth: { type: date, label: Birth date }
           kids: { count: person, label: Children }
+          parent_name: { lookup: parent.name, label: Parent name }
+          grandparent: { lookup: parent.parent_name, label: Grandparent }   # chained lookups (at most 5 levels)
 
     views:
       family:

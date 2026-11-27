@@ -58,76 +58,85 @@ pub fn register_functions(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// SQL expression of a computed field. Any empty input gives an empty result
-/// (`||` and arithmetic propagate NULL).
-fn computed_sql(cfg: &App, table: &str, f: &crate::config::Field) -> Option<String> {
+/// Alias of the table at nesting level `depth` in generated SQL (`a0` is the
+/// queried table, `a1`, `a2`… the subqueries of lookups and sums).
+fn alias(depth: usize) -> String {
+    format!("a{depth}")
+}
+
+/// SQL expression of the field `name` of `table`, for the row available under
+/// the alias of `depth`. Stored fields are columns; computed ones are
+/// expanded (recursively: a lookup of a computed field, a formula using a
+/// lookup…). Any empty input gives an empty result (`||` and arithmetic
+/// propagate NULL). Cycles and depth are checked at load (`MAX_DEPTH`).
+fn field_sql(cfg: &App, table: &str, name: &str, depth: usize) -> String {
     use crate::config::{Computed, Derived, Operand, Part};
-    let quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
-    let me = cfg.sql(table);
-    // A lookup or count used by a formula / format is inlined (SQLite cannot
-    // refer to another column alias of the same SELECT).
-    let col = |name: &str| -> String {
-        match cfg.tables[table].fields.get(name).map(|d| d.field()) {
-            Some(u) if u.derived.is_some() => computed_sql(cfg, table, &u).unwrap_or_default(),
-            _ => format!("\"{name}\""),
-        }
+    let me = alias(depth);
+    if name == "id" {
+        return format!("{me}.id");
+    }
+    let Some(f) = cfg.tables[table].fields.get(name).map(|d| d.field()) else { return "NULL".into() };
+    if !f.is_computed() {
+        return format!("{me}.\"{name}\"");
+    }
+    if depth > 4 * crate::config::MAX_DEPTH {
+        return "NULL".into(); // unreachable after the load checks; never loop
+    }
+    let round = |expr: String| match f.decimals {
+        Some(d) => format!("ROUND({expr}, {d})"),
+        None => expr,
     };
+    let sub = alias(depth + 1);
     match &f.derived {
         Some(Derived::Lookup { link, table: target, field }) => {
-            return Some(format!(
-                "(SELECT l.\"{field}\" FROM \"{}\" AS l WHERE l.id = \"{me}\".\"{link}\")",
+            return format!(
+                "(SELECT {} FROM \"{}\" AS {sub} WHERE {sub}.id = {me}.\"{link}\")",
+                field_sql(cfg, target, field, depth + 1),
                 cfg.sql(target)
-            ));
+            );
         }
         Some(Derived::Count { table: other, link }) => {
-            return Some(format!(
-                "(SELECT COUNT(*) FROM \"{}\" AS c WHERE c.\"{link}\" = \"{me}\".id)",
-                cfg.sql(other)
-            ));
+            return format!("(SELECT COUNT(*) FROM \"{}\" AS {sub} WHERE {sub}.\"{link}\" = {me}.id)", cfg.sql(other));
         }
         Some(Derived::Sum { table: other, link, field }) => {
-            let sum = format!(
-                "(SELECT COALESCE(SUM(c.\"{field}\"), 0) FROM \"{}\" AS c WHERE c.\"{link}\" = \"{me}\".id)",
+            return round(format!(
+                "(SELECT COALESCE(SUM({}), 0) FROM \"{}\" AS {sub} WHERE {sub}.\"{link}\" = {me}.id)",
+                field_sql(cfg, other, field, depth + 1),
                 cfg.sql(other)
-            );
-            return Some(match f.decimals {
-                Some(d) => format!("ROUND({sum}, {d})"),
-                None => sum,
-            });
+            ));
         }
         None => {}
     }
-    Some(match f.computed()? {
-        Computed::Format(parts) => {
+    let quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
+    let col = |n: &str| field_sql(cfg, table, n, depth);
+    match f.computed() {
+        Some(Computed::Format(parts)) => {
             let items: Vec<String> = parts
                 .iter()
                 .map(|p| match p {
                     // In a URL, literal spaces are encoded too (the rest is the author's URL).
                     Part::Text(t) if f.kind == FieldType::Url => quote(&t.replace(' ', "%20")),
                     Part::Text(t) => quote(t),
-                    Part::Field(name) if f.kind == FieldType::Url => format!("firerow_urlencode({})", col(name)),
-                    Part::Field(name) => format!("CAST({} AS TEXT)", col(name)),
+                    Part::Field(n) if f.kind == FieldType::Url => format!("firerow_urlencode({})", col(n)),
+                    Part::Field(n) => format!("CAST({} AS TEXT)", col(n)),
                 })
                 .collect();
             format!("({})", items.join(" || "))
         }
-        Computed::Formula(a, rest) => {
+        Some(Computed::Formula(a, rest)) => {
             let operand = |o: &Operand| match o {
-                Operand::Field(name) => col(name),
+                Operand::Field(n) => col(n),
                 Operand::Number(n) => n.clone(),
             };
-            let expr = match rest {
+            round(match rest {
                 None => operand(&a),
                 // Division in floating point; x / 0 gives NULL in SQLite.
                 Some(('/', b)) => format!("(CAST({} AS REAL) / {})", operand(&a), operand(&b)),
                 Some((op, b)) => format!("({} {op} {})", operand(&a), operand(&b)),
-            };
-            match f.decimals {
-                Some(d) => format!("ROUND({expr}, {d})"),
-                None => expr,
-            }
+            })
         }
-    })
+        None => "NULL".into(),
+    }
 }
 
 /// Creates missing tables and columns of an app. Never drops anything.
@@ -207,12 +216,12 @@ pub fn fetch_where(
     let has_parent = t.parent.is_some();
     let mut cols = vec!["id".to_string()];
     cols.push(if has_parent { "parent_id".into() } else { "NULL".into() });
-    cols.extend(t.fields.iter().map(|(name, def)| match computed_sql(cfg, table, &def.field()) {
-        Some(expr) => format!("{expr} AS \"{name}\""),
-        None => format!("\"{name}\""),
+    cols.extend(t.fields.iter().map(|(name, def)| match def.field().is_computed() {
+        true => format!("{} AS \"{name}\"", field_sql(cfg, table, name, 0)),
+        false => format!("\"{name}\""),
     }));
 
-    let mut sql = format!("SELECT {} FROM \"{}\"", cols.join(", "), cfg.sql(table));
+    let mut sql = format!("SELECT {} FROM \"{}\" AS {}", cols.join(", "), cfg.sql(table), alias(0));
     let mut args: Vec<Value> = vec![];
     // Conditions joined with AND (the selected columns may hold subqueries
     // with their own WHERE, so the SQL text cannot tell).
@@ -234,9 +243,8 @@ pub fn fetch_where(
     for c in conditions {
         let col = match &c.count {
             Some((child, link)) => format!(
-                "(SELECT COUNT(*) FROM \"{}\" AS c WHERE c.\"{link}\" = \"{}\".id)",
-                cfg.sql(child),
-                cfg.sql(table)
+                "(SELECT COUNT(*) FROM \"{}\" AS a1 WHERE a1.\"{link}\" = a0.id)",
+                cfg.sql(child)
             ),
             None => format!("\"{}\"", c.field),
         };
@@ -890,6 +898,92 @@ apps:
         let opts: crate::config::RowOptions = serde_yaml::from_str("filter: { events: 0 }").unwrap();
         let rows = fetch_where(&conn, a, "site", Filter::All, &opts.conditions(a, "site").unwrap(), None).unwrap();
         assert_eq!(rows.len(), 1);
+    }
+
+    #[test]
+    fn chained_computed_fields() {
+        let yaml = r#"
+database: ":memory:"
+apps:
+  t:
+    tables:
+      site:
+        fields:
+          name: string
+          city: string
+          kind: { type: enum, values: [hall, park] }
+          map: { type: url, compute: "https://maps.example/?q={city}" }
+          events: { count: event }
+          total: { sum: event.fill }
+      event:
+        parent: site
+        fields:
+          title: string
+          attendees: number
+          days: number
+          per_day: { type: number, compute: "attendees / days" }
+          fill: { type: number, compute: "per_day * 2" }
+          venue_map: { lookup: parent.map }
+          venue_events: { lookup: parent.events }
+          venue_kind: { lookup: parent.kind }
+          kind_again: { lookup: venue_kind_self.x }
+      person:
+        parent: person
+        fields:
+          name: string
+          parent_name: { lookup: parent.name }
+          grandparent: { lookup: parent.parent_name }
+          label: { compute: "{name} (child of {parent_name})" }
+"#;
+        // `kind_again` was only there to check the error below; drop it.
+        let yaml = yaml.replace("          kind_again: { lookup: venue_kind_self.x }\n", "");
+        let mut cfg: crate::config::Config = serde_yaml::from_str(&yaml).unwrap();
+        cfg.finish_load().unwrap();
+        let a = &cfg.apps["t"];
+        let conn = Connection::open_in_memory().unwrap();
+        sync_schema(&conn, a).unwrap();
+        assert_eq!(a.tables["event"].fields["venue_kind"].field().kind, FieldType::Enum);
+        assert_eq!(a.tables["event"].fields["venue_map"].field().kind, FieldType::Url);
+
+        let lyon = insert(&conn, a, "site", None, &form(&[("name", "Lyon"), ("city", "Lyon"), ("kind", "hall")])).unwrap();
+        insert(&conn, a, "event", Some(lyon), &form(&[("title", "A"), ("attendees", "300"), ("days", "3")])).unwrap();
+        insert(&conn, a, "event", Some(lyon), &form(&[("title", "B"), ("attendees", "100"), ("days", "2")])).unwrap();
+        let ev = fetch(&conn, a, "event", Filter::All, None).unwrap();
+        let v = |r: &Row, i: usize| show(&r.values[i]);
+        // per_day, fill (compute of compute), lookup of a computed url, lookup of a count, enum lookup.
+        assert_eq!(
+            [v(&ev[0], 3), v(&ev[0], 4), v(&ev[0], 5), v(&ev[0], 6), v(&ev[0], 7)],
+            ["100", "200", "https://maps.example/?q=Lyon", "2", "hall"]
+        );
+        // Sum of a computed field: (100 + 50) * 2.
+        let site = fetch(&conn, a, "site", Filter::All, None).unwrap();
+        assert_eq!(v(&site[0], 5), "300");
+
+        // Chain through a recursive parent: grandparent = parent.parent.name.
+        let jean = insert(&conn, a, "person", None, &form(&[("name", "Jean")])).unwrap();
+        let pierre = insert(&conn, a, "person", Some(jean), &form(&[("name", "Pierre")])).unwrap();
+        insert(&conn, a, "person", Some(pierre), &form(&[("name", "Julien")])).unwrap();
+        let people = fetch(&conn, a, "person", Filter::All, None).unwrap();
+        assert_eq!([v(&people[2], 1), v(&people[2], 2), v(&people[2], 3)], ["Pierre", "Jean", "Julien (child of Pierre)"]);
+        assert_eq!(v(&people[1], 2), ""); // Pierre has no grandparent
+
+        // Cycles are refused.
+        let cyc = yaml.replace(r#"per_day: { type: number, compute: "attendees / days" }"#, r#"per_day: { type: number, compute: "fill / days" }"#);
+        let mut cyc: crate::config::Config = serde_yaml::from_str(&cyc).unwrap();
+        let err = format!("{:#}", cyc.finish_load().unwrap_err());
+        assert!(err.contains("cycle"), "{err}");
+
+        // Depth: a chain of MAX_DEPTH computed fields is fine, one more is refused.
+        let chain = |n: usize| -> Result<(), String> {
+            let mut y = String::from("database: x\napps:\n  t:\n    tables:\n      p:\n        fields:\n          f0: number\n");
+            for i in 1..=n {
+                y += &format!("          f{i}: {{ type: number, compute: \"f{} + 1\" }}\n", i - 1);
+            }
+            let mut cfg: crate::config::Config = serde_yaml::from_str(&y).unwrap();
+            cfg.finish_load().map_err(|e| format!("{e:#}"))
+        };
+        assert!(chain(crate::config::MAX_DEPTH).is_ok());
+        assert!(chain(crate::config::MAX_DEPTH + 1).unwrap_err().contains("too deeply"));
     }
 
     #[test]

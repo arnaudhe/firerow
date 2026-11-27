@@ -175,8 +175,7 @@ fields:
   `decimals` arrondit le résultat.
 - Si une valeur utilisée est vide (ou division par zéro), le résultat est vide.
 - La valeur n'est pas stockée : elle est calculée dans la requête SQL, ce qui
-  permet de trier, filtrer et grouper dessus. Un champ calculé ne peut pas en
-  utiliser un autre, n'apparaît pas dans les formulaires et ne se remplit pas
+  permet de trier, filtrer et grouper dessus. Un champ calculé n'apparaît pas dans les formulaires et ne se remplit pas
   dans le `seed`.
 
 ### Lookups, comptages et sommes (`lookup`, `count`, `sum`)
@@ -205,6 +204,11 @@ year:
 - `sum: <table>.<champ>` additionne un champ `number` (stocké) des lignes
   liées, résolues comme pour `count` (`sum: event.year.attendees` pour
   préciser la relation) ; 0 sans ligne liée, `decimals` arrondit.
+- Les champs calculés peuvent s'utiliser entre eux : `lookup` d'un champ
+  calculé (`lookup: parent.parent_name` où `parent_name` est lui-même un
+  lookup, soit le grand-parent), `sum` d'un `compute`, formule utilisant une
+  autre formule… Les boucles sont refusées au démarrage (avec le chemin, ex.
+  `event.a → site.b → event.a`) et une chaîne compte au plus 5 champs calculés.
 - Comme les champs calculés : non stockés, calculés en SQL (triables,
   filtrables, groupables), absents des formulaires. Une formule ou un format
   `compute` peut les utiliser (`compute: "attendees / capacity"` avec

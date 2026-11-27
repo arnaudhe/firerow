@@ -555,6 +555,9 @@ impl ViewKind {
     }
 }
 
+/// Maximum chain of computed fields (compute, lookup, count, sum) using each other.
+pub const MAX_DEPTH: usize = 5;
+
 /// Column names used internally (and form fields used by the web UI).
 pub const RESERVED: &[&str] = &["id", "parent_id", "_parent", "_return"];
 
@@ -689,48 +692,127 @@ impl App {
                             .and_then(|tt| tt.fields.get(field))
                             .map(FieldDef::field)
                             .ok_or_else(|| anyhow!("{}: unknown field '{field}' in table '{target}'", ctx()))?;
-                        if tf.is_computed() || tf.table.is_some() {
-                            bail!("{}: '{target}.{field}' is computed or a relation and cannot be looked up", ctx());
+                        if tf.table.is_some() {
+                            bail!("{}: '{target}.{field}' is a relation and cannot be looked up", ctx());
                         }
-                        let kind_values = (tf.kind, tf.values.clone());
-                        (Derived::Lookup { link: link_col, table: target, field: field.to_string() }, Some(kind_values))
+                        (Derived::Lookup { link: link_col, table: target, field: field.to_string() }, true)
                     }
                     (_, Some(c), _) => {
                         let steps = self.resolve_path(&[tname.clone(), c.trim().to_string()]).with_context(ctx)?;
                         let step = &steps[1];
-                        (Derived::Count { table: step.table.clone(), link: step.link.clone().unwrap_or_default() }, None)
+                        (Derived::Count { table: step.table.clone(), link: step.link.clone().unwrap_or_default() }, false)
                     }
                     (_, _, Some(s)) => {
                         // `<table>[.<link>].<field>`: the last part is the summed field.
                         let (step, field) = s.trim().rsplit_once('.').ok_or_else(|| anyhow!("{}: write 'sum: <table>.<field>'", ctx()))?;
                         let steps = self.resolve_path(&[tname.clone(), step.to_string()]).with_context(ctx)?;
                         let step = &steps[1];
-                        let tf = self.tables[&step.table].fields.get(field).map(FieldDef::field);
-                        if !tf.is_some_and(|tf| tf.kind == FieldType::Number && !tf.is_computed()) {
-                            bail!("{}: '{}.{field}' must be a stored number field", ctx(), step.table);
+                        if !self.tables[&step.table].fields.contains_key(field) {
+                            bail!("{}: unknown field '{field}' in table '{}'", ctx(), step.table);
                         }
                         let link = step.link.clone().unwrap_or_default();
-                        (Derived::Sum { table: step.table.clone(), link, field: field.to_string() }, None)
+                        (Derived::Sum { table: step.table.clone(), link, field: field.to_string() }, false)
                     }
                     (None, None, None) => unreachable!(),
                 };
                 resolved.push((tname.clone(), fname.clone(), derived));
             }
         }
-        for (tname, fname, (derived, kind_values)) in resolved {
-            let def = self.tables.get_mut(&tname).unwrap().fields.get_mut(&fname).unwrap();
-            if let FieldDef::Full(f) = def {
-                match kind_values {
-                    Some((kind, values)) => {
-                        f.kind = kind;
-                        f.values = values;
-                    }
-                    None => f.kind = FieldType::Number,
+        let mut lookups = vec![];
+        for (tname, fname, (derived, is_lookup)) in resolved {
+            if let Some(FieldDef::Full(f)) = self.tables.get_mut(&tname).unwrap().fields.get_mut(&fname) {
+                if is_lookup {
+                    lookups.push((tname.clone(), fname.clone()));
+                } else {
+                    f.kind = FieldType::Number;
                 }
                 f.derived = Some(derived);
             }
         }
+        // A lookup takes the type (and enum values) of its target, which may be
+        // another lookup: resolve them in dependency order. Cycles stay
+        // unresolved here and are reported by `check_dependencies`.
+        let mut done: std::collections::HashSet<(String, String)> = Default::default();
+        let mut pending = lookups;
+        loop {
+            let before = pending.len();
+            let mut still = vec![];
+            for (tname, fname) in std::mem::take(&mut pending) {
+                let f = self.tables[&tname].fields[&fname].field();
+                let Some(Derived::Lookup { table: tt, field: tf, .. }) = &f.derived else { continue };
+                let target = self.tables[tt].fields[tf].field();
+                if target.lookup.is_some() && !done.contains(&(tt.clone(), tf.clone())) {
+                    still.push((tname, fname));
+                    continue;
+                }
+                if let Some(FieldDef::Full(f)) = self.tables.get_mut(&tname).unwrap().fields.get_mut(&fname) {
+                    f.kind = target.kind;
+                    f.values = target.values.clone();
+                }
+                done.insert((tname, fname));
+            }
+            let progress = still.len() < before;
+            pending = still;
+            if pending.is_empty() || !progress {
+                break;
+            }
+        }
         Ok(())
+    }
+
+    /// Computed fields (compute, lookup, count, sum) may use each other, but
+    /// without cycles and through at most `MAX_DEPTH` computed fields: each
+    /// level is an inlined expression or a nested subquery.
+    fn check_dependencies(&self) -> Result<()> {
+        fn visit(app: &App, node: (&str, &str), path: &mut Vec<String>) -> Result<()> {
+            let (table, field) = node;
+            let name = format!("{table}.{field}");
+            if let Some(i) = path.iter().position(|p| *p == name) {
+                bail!("computed fields form a cycle: {} → {name}", path[i..].join(" → "));
+            }
+            path.push(name);
+            if path.len() > MAX_DEPTH {
+                bail!("computed fields are nested too deeply ({} levels, at most {MAX_DEPTH}): {}", path.len(), path.join(" → "));
+            }
+            for (t, f) in app.dependencies(table, field) {
+                if app.tables[t].fields.get(f).is_some_and(|d| d.field().is_computed()) {
+                    visit(app, (t, f), path)?;
+                }
+            }
+            path.pop();
+            Ok(())
+        }
+        for (tname, t) in &self.tables {
+            for (fname, def) in &t.fields {
+                if def.field().is_computed() {
+                    visit(self, (tname, fname), &mut vec![])?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Fields a computed field reads: `(table, field)`.
+    pub fn dependencies<'a>(&'a self, table: &'a str, field: &str) -> Vec<(&'a str, &'a str)> {
+        let Some(def) = self.tables[table].fields.get(field) else { return vec![] };
+        let f = match def {
+            FieldDef::Full(f) => f,
+            FieldDef::Short(_) => return vec![],
+        };
+        match &f.derived {
+            Some(Derived::Lookup { table: t, field: tf, .. }) | Some(Derived::Sum { table: t, field: tf, .. }) => {
+                vec![(t.as_str(), tf.as_str())]
+            }
+            Some(Derived::Count { .. }) => vec![],
+            None => match f.compute.as_deref().and_then(|c| Computed::parse(f.kind, c).ok()) {
+                Some(c) => c
+                    .fields()
+                    .into_iter()
+                    .filter_map(|u| self.tables[table].fields.get_key_value(u).map(|(k, _)| (table, k.as_str())))
+                    .collect(),
+                None => vec![],
+            },
+        }
     }
 
     pub fn title(&self) -> &str {
@@ -765,14 +847,13 @@ impl App {
                 if let Some(expr) = &f.compute {
                     let c = Computed::parse(f.kind, expr).with_context(|| format!("table '{name}': field '{field}'"))?;
                     for used in c.fields() {
+                        // Any field (computed ones too: cycles are checked below); numbers in formulas.
                         let ok = match table.fields.get(used).map(FieldDef::field) {
                             None => used == "id",
-                            // Lookups and counts can be used; other computed fields cannot.
-                            Some(u) if u.compute.is_some() => false,
                             Some(u) => !matches!(c, Computed::Formula(..)) || u.kind == FieldType::Number,
                         };
                         if !ok {
-                            bail!("table '{name}': field '{field}' cannot use '{used}' (unknown, computed with 'compute', or not a number in a formula)");
+                            bail!("table '{name}': field '{field}' cannot use '{used}' (unknown, or not a number in a formula)");
                         }
                     }
                     if f.kind == FieldType::Url && !matches!(c, Computed::Format(ref p) if matches!(p.first(), Some(Part::Text(t)) if t.starts_with("http://") || t.starts_with("https://"))) {
@@ -827,6 +908,17 @@ impl App {
             if let Some(parent) = &table.parent {
                 if !self.tables.contains_key(parent) {
                     bail!("table '{name}': unknown parent table '{parent}'");
+                }
+            }
+        }
+        self.check_dependencies()?;
+        // A sum adds numbers (its target may itself be computed).
+        for (tname, t) in &self.tables {
+            for (fname, def) in &t.fields {
+                if let Some(Derived::Sum { table, field, .. }) = &def.field().derived {
+                    if self.tables[table].fields[field].field().kind != FieldType::Number {
+                        bail!("table '{tname}': field '{fname}': '{table}.{field}' is not a number");
+                    }
                 }
             }
         }
