@@ -171,6 +171,33 @@ fields:
   utiliser un autre, n'apparaît pas dans les formulaires et ne se remplit pas
   dans le `seed`.
 
+### Lookups et comptages (`lookup`, `count`)
+
+```yaml
+event:
+  parent: site
+  fields:
+    year: { type: relation, table: year }
+    city:    { lookup: parent.city }      # champ de la ligne parente
+    budget:  { lookup: year.budget }      # champ de la ligne liée par `year`
+site:
+  fields:
+    events:  { count: event }             # nombre d'enfants (ou de lignes liées)
+year:
+  fields:
+    events:  { count: event }             # ici via la relation `year` des events
+```
+
+- `lookup: <lien>.<champ>` reprend un champ de la ligne liée par `parent` ou
+  par un champ `relation` ; il prend le type du champ visé (badge d'un enum,
+  lien d'une url…), `type` est donc inutile.
+- `count: <table>` compte les lignes liées, résolu comme une étape de `path`
+  (`count: event.year` s'il y a plusieurs relations).
+- Comme les champs calculés : non stockés, calculés en SQL (triables,
+  filtrables, groupables), absents des formulaires. Une formule ou un format
+  `compute` peut les utiliser (`compute: "attendees / capacity"` avec
+  `capacity: { lookup: parent.capacity }`).
+
 ### Champs à valeurs (`enum`)
 
 Un champ `enum` prend une valeur parmi `values`. Chaque valeur s'écrit soit

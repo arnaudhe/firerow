@@ -38,6 +38,7 @@ apps:
             type: url
             label: Map
             compute: "https://www.openstreetmap.org/search?query={name} {city}"
+          events: { count: event, label: Events }   # number of linked rows (children here)
 
       year:                       # standalone table, linked from events
         label: Years
@@ -45,6 +46,7 @@ apps:
         fields:
           year: { type: number, required: true }
           budget: number
+          events: { count: event, label: Events }   # through the `year` relation of events
 
       event:
         label: Events
@@ -64,6 +66,7 @@ apps:
           starts_at: { type: datetime, label: Starts at }
           attendees: number
           days: number
+          city: { lookup: parent.city, label: City }   # field of the linked row (type: string, like city)
           per_day: { type: number, label: Per day, compute: "attendees / days", decimals: 0 }
 
       role:
@@ -119,7 +122,7 @@ apps:
         title: Venues
         type: split             # every row on the left, the selected record on the right
         table: site
-        fields: [city, website]
+        fields: [city, events]
         sort: name
 
       members:
@@ -134,7 +137,7 @@ apps:
         title: All events
         type: list
         table: event
-        columns: [title, status, category, year, starts_at, attendees, days, per_day]
+        columns: [title, city, status, category, year, starts_at, attendees, days, per_day]
         sort: starts_at
         desc: true
         group: status             # tabs (a drop-down beyond 7 values)
@@ -164,6 +167,7 @@ apps:
         fields:
           name: { type: string, required: true }
           birth: { type: date, label: Birth date }
+          kids: { count: person, label: Children }
 
     views:
       family:
@@ -177,7 +181,7 @@ apps:
         title: People
         type: split
         table: person
-        fields: [birth]
+        fields: [birth, kids]
         sort: birth
 
       youngest:

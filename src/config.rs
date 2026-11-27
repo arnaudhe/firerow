@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use indexmap::IndexMap;
 use serde::Deserialize;
 
@@ -138,7 +138,8 @@ pub enum FieldDef {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Field {
-    #[serde(rename = "type")]
+    /// Defaults to `string` (a `lookup` takes the type of its target, a `count` is a number).
+    #[serde(rename = "type", default)]
     pub kind: FieldType,
     pub label: Option<String>,
     #[serde(default)]
@@ -155,6 +156,23 @@ pub struct Field {
     pub compute: Option<String>,
     /// Decimals of a computed number.
     pub decimals: Option<u32>,
+    /// Lookup: `<link>.<field>`, the field of the row linked through `parent`
+    /// or a relation field.
+    pub lookup: Option<String>,
+    /// Count: number of rows linked to this one (`event`, `event.year`).
+    pub count: Option<String>,
+    /// `lookup` / `count` resolved against the schema (filled at load).
+    #[serde(skip)]
+    pub derived: Option<Derived>,
+}
+
+/// A resolved `lookup` or `count`.
+#[derive(Debug, Clone)]
+pub enum Derived {
+    /// `field` of the `table` row whose id is in our column `link`.
+    Lookup { link: String, table: String, field: String },
+    /// Number of rows of `table` whose column `link` holds our id.
+    Count { table: String, link: String },
 }
 
 /// A parsed `compute` expression.
@@ -245,8 +263,9 @@ impl Field {
         self.compute.as_deref().and_then(|c| Computed::parse(self.kind, c).ok())
     }
 
+    /// Computed, lookup or count: not stored, not in forms.
     pub fn is_computed(&self) -> bool {
-        self.compute.is_some()
+        self.compute.is_some() || self.lookup.is_some() || self.count.is_some()
     }
 }
 
@@ -317,6 +336,9 @@ impl FieldDef {
                     values: None,
                     compute: None,
                     decimals: None,
+                    lookup: None,
+                    count: None,
+                    derived: None,
                 }
             }
             FieldDef::Full(f) => f.clone(),
@@ -324,9 +346,10 @@ impl FieldDef {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FieldType {
+    #[default]
     String,
     Number,
     Date,
@@ -574,6 +597,7 @@ impl Config {
             for t in app.tables.values_mut() {
                 t.resolve_parent();
             }
+            app.resolve_derived().with_context(|| format!("app '{name}'"))?;
             app.validate().with_context(|| format!("app '{name}'"))?;
             for u in app.users.iter().flatten() {
                 if !cfg.users.contains_key(u) {
@@ -610,6 +634,69 @@ impl Config {
 }
 
 impl App {
+    /// Resolves `lookup` and `count` fields; a lookup takes the type (and enum
+    /// values) of its target field.
+    fn resolve_derived(&mut self) -> Result<()> {
+        let mut resolved = vec![];
+        for (tname, t) in &self.tables {
+            for (fname, def) in &t.fields {
+                let f = def.field();
+                let ctx = || format!("table '{tname}': field '{fname}'");
+                let derived = match (&f.lookup, &f.count) {
+                    (None, None) => continue,
+                    (Some(_), Some(_)) => bail!("{}: use either 'lookup' or 'count'", ctx()),
+                    _ if f.compute.is_some() || f.required || f.table.is_some() || f.values.is_some() => {
+                        bail!("{}: a lookup or count cannot also be computed, required, a relation or an enum", ctx())
+                    }
+                    (Some(l), None) => {
+                        let (link, field) = l.split_once('.').ok_or_else(|| anyhow!("{}: write 'lookup: <link>.<field>'", ctx()))?;
+                        let (link_col, target) = if link == "parent" {
+                            let p = t.parent.clone().ok_or_else(|| anyhow!("{}: '{tname}' has no parent", ctx()))?;
+                            ("parent_id".to_string(), p)
+                        } else {
+                            let lf = t.fields.get(link).map(FieldDef::field);
+                            match lf.filter(|lf| !lf.is_computed()).and_then(|lf| lf.table) {
+                                Some(target) => (link.to_string(), target),
+                                None => bail!("{}: '{link}' is neither 'parent' nor a relation field", ctx()),
+                            }
+                        };
+                        let tf = self
+                            .tables
+                            .get(&target)
+                            .and_then(|tt| tt.fields.get(field))
+                            .map(FieldDef::field)
+                            .ok_or_else(|| anyhow!("{}: unknown field '{field}' in table '{target}'", ctx()))?;
+                        if tf.is_computed() || tf.table.is_some() {
+                            bail!("{}: '{target}.{field}' is computed or a relation and cannot be looked up", ctx());
+                        }
+                        let kind_values = (tf.kind, tf.values.clone());
+                        (Derived::Lookup { link: link_col, table: target, field: field.to_string() }, Some(kind_values))
+                    }
+                    (None, Some(c)) => {
+                        let steps = self.resolve_path(&[tname.clone(), c.trim().to_string()]).with_context(ctx)?;
+                        let step = &steps[1];
+                        (Derived::Count { table: step.table.clone(), link: step.link.clone().unwrap_or_default() }, None)
+                    }
+                };
+                resolved.push((tname.clone(), fname.clone(), derived));
+            }
+        }
+        for (tname, fname, (derived, kind_values)) in resolved {
+            let def = self.tables.get_mut(&tname).unwrap().fields.get_mut(&fname).unwrap();
+            if let FieldDef::Full(f) = def {
+                match kind_values {
+                    Some((kind, values)) => {
+                        f.kind = kind;
+                        f.values = values;
+                    }
+                    None => f.kind = FieldType::Number,
+                }
+                f.derived = Some(derived);
+            }
+        }
+        Ok(())
+    }
+
     pub fn title(&self) -> &str {
         self.title.as_deref().unwrap_or(&self.name)
     }
@@ -644,11 +731,12 @@ impl App {
                     for used in c.fields() {
                         let ok = match table.fields.get(used).map(FieldDef::field) {
                             None => used == "id",
-                            Some(u) if u.is_computed() => false,
+                            // Lookups and counts can be used; other computed fields cannot.
+                            Some(u) if u.compute.is_some() => false,
                             Some(u) => !matches!(c, Computed::Formula(..)) || u.kind == FieldType::Number,
                         };
                         if !ok {
-                            bail!("table '{name}': field '{field}' cannot use '{used}' (unknown, computed, or not a number in a formula)");
+                            bail!("table '{name}': field '{field}' cannot use '{used}' (unknown, computed with 'compute', or not a number in a formula)");
                         }
                     }
                     if f.kind == FieldType::Url && !matches!(c, Computed::Format(ref p) if matches!(p.first(), Some(Part::Text(t)) if t.starts_with("http://") || t.starts_with("https://"))) {

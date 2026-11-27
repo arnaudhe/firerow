@@ -60,10 +60,33 @@ pub fn register_functions(conn: &Connection) -> Result<()> {
 
 /// SQL expression of a computed field. Any empty input gives an empty result
 /// (`||` and arithmetic propagate NULL).
-fn computed_sql(f: &crate::config::Field) -> Option<String> {
-    use crate::config::{Computed, Operand, Part};
+fn computed_sql(cfg: &App, table: &str, f: &crate::config::Field) -> Option<String> {
+    use crate::config::{Computed, Derived, Operand, Part};
     let quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
-    let col = |name: &str| format!("\"{name}\"");
+    let me = cfg.sql(table);
+    // A lookup or count used by a formula / format is inlined (SQLite cannot
+    // refer to another column alias of the same SELECT).
+    let col = |name: &str| -> String {
+        match cfg.tables[table].fields.get(name).map(|d| d.field()) {
+            Some(u) if u.derived.is_some() => computed_sql(cfg, table, &u).unwrap_or_default(),
+            _ => format!("\"{name}\""),
+        }
+    };
+    match &f.derived {
+        Some(Derived::Lookup { link, table: target, field }) => {
+            return Some(format!(
+                "(SELECT l.\"{field}\" FROM \"{}\" AS l WHERE l.id = \"{me}\".\"{link}\")",
+                cfg.sql(target)
+            ));
+        }
+        Some(Derived::Count { table: other, link }) => {
+            return Some(format!(
+                "(SELECT COUNT(*) FROM \"{}\" AS c WHERE c.\"{link}\" = \"{me}\".id)",
+                cfg.sql(other)
+            ));
+        }
+        None => {}
+    }
     Some(match f.computed()? {
         Computed::Format(parts) => {
             let items: Vec<String> = parts
@@ -174,26 +197,29 @@ pub fn fetch_where(
     let has_parent = t.parent.is_some();
     let mut cols = vec!["id".to_string()];
     cols.push(if has_parent { "parent_id".into() } else { "NULL".into() });
-    cols.extend(t.fields.iter().map(|(name, def)| match computed_sql(&def.field()) {
+    cols.extend(t.fields.iter().map(|(name, def)| match computed_sql(cfg, table, &def.field()) {
         Some(expr) => format!("{expr} AS \"{name}\""),
         None => format!("\"{name}\""),
     }));
 
     let mut sql = format!("SELECT {} FROM \"{}\"", cols.join(", "), cfg.sql(table));
     let mut args: Vec<Value> = vec![];
+    // Conditions joined with AND (the selected columns may hold subqueries
+    // with their own WHERE, so the SQL text cannot tell).
+    let mut wheres: Vec<String> = vec![];
     match filter {
         Filter::All => {}
         Filter::Id(id) => {
-            sql.push_str(" WHERE id = ?");
+            wheres.push("id = ?".into());
             args.push(Value::Integer(id));
         }
         // `parent_id` on a table without parent: no filter.
         Filter::Link("parent_id", _) if !has_parent => {}
         Filter::Link(col, Some(id)) => {
-            sql.push_str(&format!(" WHERE \"{col}\" = ?"));
+            wheres.push(format!("\"{col}\" = ?"));
             args.push(Value::Integer(id));
         }
-        Filter::Link(col, None) => sql.push_str(&format!(" WHERE \"{col}\" IS NULL")),
+        Filter::Link(col, None) => wheres.push(format!("\"{col}\" IS NULL")),
     }
     for c in conditions {
         let col = match &c.count {
@@ -216,8 +242,7 @@ pub fn fetch_where(
             (true, false, true) => format!("({col} IS NOT NULL AND {col} NOT IN ({marks}))"),
             (true, true, _) => format!("{col} IS NOT NULL"),
         };
-        sql.push_str(if sql.contains(" WHERE ") { " AND " } else { " WHERE " });
-        sql.push_str(&cond);
+        wheres.push(cond);
         // Counts and computed numbers have no column affinity: compare them with numbers.
         let numeric = c.count.is_some()
             || t.fields.get(&c.field).is_some_and(|d| d.field().is_computed() && d.field().kind == FieldType::Number);
@@ -226,6 +251,10 @@ pub fn fetch_where(
             (true, _, Ok(x)) => Value::Real(x),
             _ => Value::Text(v.clone()),
         }));
+    }
+    if !wheres.is_empty() {
+        sql.push_str(" WHERE ");
+        sql.push_str(&wheres.join(" AND "));
     }
     let (sort_col, desc) = sort.unwrap_or(("id", false));
     sql.push_str(&format!(
@@ -781,6 +810,67 @@ apps:
         // Computed columns are not stored.
         let cols: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('t_site')", [], |r| r.get(0)).unwrap();
         assert_eq!(cols, 5);
+    }
+
+    #[test]
+    fn lookups_and_counts() {
+        let yaml = r#"
+database: ":memory:"
+apps:
+  t:
+    tables:
+      site:
+        fields:
+          name: string
+          capacity: number
+          kind: { type: enum, values: [hall, park] }
+          events: { count: event }
+      year:
+        fields:
+          y: number
+          events: { count: event }
+      event:
+        parent: site
+        fields:
+          title: string
+          attendees: number
+          year: { type: relation, table: year }
+          venue_kind: { lookup: parent.kind }
+          venue_capacity: { lookup: parent.capacity }
+          the_year: { lookup: year.y }
+          fill: { type: number, compute: "attendees / venue_capacity", decimals: 2 }
+"#;
+        let mut cfg: crate::config::Config = serde_yaml::from_str(yaml).unwrap();
+        cfg.finish_load().unwrap();
+        let a = &cfg.apps["t"];
+        let conn = Connection::open_in_memory().unwrap();
+        sync_schema(&conn, a).unwrap();
+        // A lookup takes the type (and enum values) of its target.
+        let vk = a.tables["event"].fields["venue_kind"].field();
+        assert_eq!((vk.kind, vk.options().len()), (FieldType::Enum, 2));
+
+        let lyon = insert(&conn, a, "site", None, &form(&[("name", "Lyon"), ("capacity", "200"), ("kind", "hall")])).unwrap();
+        insert(&conn, a, "site", None, &form(&[("name", "Paris")])).unwrap();
+        let y = insert(&conn, a, "year", None, &form(&[("y", "2026")])).unwrap();
+        insert(&conn, a, "event", Some(lyon), &form(&[("title", "A"), ("attendees", "50"), ("year", &y.to_string())])).unwrap();
+        insert(&conn, a, "event", Some(lyon), &form(&[("title", "B")])).unwrap();
+
+        let ev = fetch(&conn, a, "event", Filter::All, None).unwrap();
+        let v = |r: &Row, i: usize| show(&r.values[i]);
+        assert_eq!([v(&ev[0], 3), v(&ev[0], 4), v(&ev[0], 5), v(&ev[0], 6)], ["hall", "200", "2026", "0.25"]);
+        assert_eq!(v(&ev[1], 5), ""); // no year
+        let sites = fetch(&conn, a, "site", Filter::All, Some(("events", true))).unwrap();
+        assert_eq!([v(&sites[0], 3), v(&sites[1], 3)], ["2", "0"]);
+        let years = fetch(&conn, a, "year", Filter::All, None).unwrap();
+        assert_eq!(v(&years[0], 1), "1"); // count through the `year` relation
+        // A count must follow a real link.
+        let bad = yaml.replace("events: { count: event }\n      year:", "events: { count: year }\n      year:");
+        let mut bad: crate::config::Config = serde_yaml::from_str(&bad).unwrap();
+        assert!(bad.finish_load().is_err());
+        // Filter on a count field.
+        let opts: crate::config::RowOptions = serde_yaml::from_str("filter: { events: 0 }").unwrap();
+        let rows = fetch_where(&conn, a, "site", Filter::All, &opts.conditions(a, "site").unwrap(), None).unwrap();
+        assert_eq!(rows.len(), 1);
     }
 
     #[test]
