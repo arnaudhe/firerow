@@ -42,6 +42,8 @@ pub struct App {
     #[serde(skip)]
     pub base: String,
     pub title: Option<String>,
+    /// Accent color of the app: a palette name or `#hex` (default: orange).
+    pub color: Option<String>,
     /// Users allowed to use this app (all logged-in users when omitted).
     pub users: Option<Vec<String>>,
     pub tables: IndexMap<String, Table>,
@@ -164,6 +166,12 @@ pub enum EnumValue {
 
 /// Colors usable for enum values (any other value must be `#rgb` / `#rrggbb`).
 pub const PALETTE: &[&str] = &["blue", "green", "orange", "purple", "red", "teal", "pink", "yellow", "gray"];
+
+/// A palette color name, or `#rgb` / `#rrggbb`.
+pub fn valid_color(c: &str) -> bool {
+    let hex = matches!(c.len(), 4 | 7) && c.starts_with('#') && c[1..].chars().all(|c| c.is_ascii_hexdigit());
+    hex || PALETTE.contains(&c)
+}
 
 /// A resolved enum option.
 pub struct EnumOption<'a> {
@@ -384,6 +392,11 @@ impl App {
     }
 
     fn validate(&self) -> Result<()> {
+        if let Some(c) = &self.color {
+            if !valid_color(c) {
+                bail!("color '{c}' must be #hex or one of {}", PALETTE.join(", "));
+            }
+        }
         if self.tables.is_empty() {
             bail!("no tables defined");
         }
@@ -425,10 +438,7 @@ impl App {
                             if o.value.is_empty() || opts[..i].iter().any(|p| p.value == o.value) {
                                 bail!("table '{name}': field '{field}': empty or duplicate value '{}'", o.value);
                             }
-                            let hex = o.color.len() > 1 && o.color.len() <= 7
-                                && o.color.starts_with('#')
-                                && o.color[1..].chars().all(|c| c.is_ascii_hexdigit());
-                            if !hex && !PALETTE.contains(&o.color) {
+                            if !valid_color(o.color) {
                                 bail!(
                                     "table '{name}': field '{field}': color '{}' must be #hex or one of {}",
                                     o.color,

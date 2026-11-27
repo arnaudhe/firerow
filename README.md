@@ -30,6 +30,7 @@ users:                           # comptes (optionnel : sans comptes, pas d'auth
 apps:
   org:                           # une application = des tables et des vues isolées
     title: Organisation
+    color: blue                  # couleur d'accent de l'application
     users: [admin, user]         # utilisateurs autorisés (défaut : tous les comptes)
     tables:
       site:
@@ -130,6 +131,11 @@ Chaque application regroupe ses propres tables et vues : une relation, un
 parent ou une vue ne peut référencer que des tables de la même application.
 Dans SQLite, la table `site` de l'application `org` est stockée sous le nom
 `org_site` (un conflit de noms entre applications est signalé au démarrage).
+
+`color` choisit la couleur d'accent de l'application (onglet actif, sélection,
+liens, boutons, focus) : `blue`, `green`, `orange` (défaut), `purple`, `red`,
+`teal`, `pink`, `yellow`, `gray` — avec une teinte adaptée au mode sombre — ou
+un code `#rrggbb`. Chaque onglet d'application porte une pastille de sa couleur.
 
 L'interface affiche les applications en onglets dans le bandeau du haut et,
 en dessous, les vues de l'application courante.

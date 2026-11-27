@@ -220,16 +220,26 @@ fn return_url(uri: &Uri) -> String {
 // Layout
 
 const CSS: &str = r#"
-:root { --bg:#f7f7f8; --fg:#1d1d1f; --muted:#6b6b73; --line:#dcdce0; --card:#fff;
-        --accent:#c2410c; --accent-bg:#fff1e8; --err:#b91c1c;
+:root { --bg:#f7f7f8; --fg:#1d1d1f; --muted:#6b6b73; --line:#dcdce0; --card:#fff; --err:#b91c1c;
+        --a-blue:#2563eb; --a-green:#15803d; --a-orange:#c2410c; --a-purple:#7c3aed; --a-red:#dc2626;
+        --a-teal:#0f766e; --a-pink:#be185d; --a-yellow:#a16207; --a-gray:#4b5563;
+        --accent:var(--a-orange); --on-accent:#fff;
+        --accent-bg:color-mix(in srgb, var(--accent) 11%, var(--card));
         --c-blue:#2563eb; --c-green:#16a34a; --c-orange:#ea580c; --c-purple:#7c3aed; --c-red:#dc2626;
         --c-teal:#0d9488; --c-pink:#db2777; --c-yellow:#ca8a04; --c-gray:#6b7280; }
 @media (prefers-color-scheme: dark) {
-  :root { --bg:#16161a; --fg:#e8e8ea; --muted:#9a9aa3; --line:#33333a; --card:#1f1f24;
-          --accent:#fb923c; --accent-bg:#3a2315; --err:#f87171;
+  :root { --bg:#16161a; --fg:#e8e8ea; --muted:#9a9aa3; --line:#33333a; --card:#1f1f24; --err:#f87171;
+          --a-blue:#60a5fa; --a-green:#4ade80; --a-orange:#fb923c; --a-purple:#a78bfa; --a-red:#f87171;
+          --a-teal:#2dd4bf; --a-pink:#f472b6; --a-yellow:#facc15; --a-gray:#9ca3af;
+          --on-accent:#16161a; --accent-bg:color-mix(in srgb, var(--accent) 16%, var(--card));
           --c-blue:#60a5fa; --c-green:#4ade80; --c-orange:#fb923c; --c-purple:#a78bfa; --c-red:#f87171;
           --c-teal:#2dd4bf; --c-pink:#f472b6; --c-yellow:#facc15; --c-gray:#9ca3af; }
 }
+[data-accent=blue] { --accent:var(--a-blue); } [data-accent=green] { --accent:var(--a-green); }
+[data-accent=orange] { --accent:var(--a-orange); } [data-accent=purple] { --accent:var(--a-purple); }
+[data-accent=red] { --accent:var(--a-red); } [data-accent=teal] { --accent:var(--a-teal); }
+[data-accent=pink] { --accent:var(--a-pink); } [data-accent=yellow] { --accent:var(--a-yellow); }
+[data-accent=gray] { --accent:var(--a-gray); }
 * { box-sizing: border-box; }
 body { margin:0; font:15px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
 a { color:var(--accent); text-decoration:none; } a:hover { text-decoration:underline; }
@@ -246,6 +256,8 @@ nav.apps { display:flex; gap:.2rem; flex-wrap:wrap; }
 nav.apps a { padding:.75rem .9rem; color:var(--muted); font-weight:500; border-bottom:2px solid transparent; }
 nav.apps a:hover { color:var(--fg); text-decoration:none; }
 nav.apps a.active { color:var(--fg); border-bottom-color:var(--accent); }
+nav.apps .dot { display:inline-block; width:.5rem; height:.5rem; border-radius:50%; margin-right:.45rem;
+                vertical-align:1px; background:var(--dot); }
 nav.views { display:flex; gap:.3rem; flex-wrap:wrap; padding:.45rem 1.2rem;
             background:var(--bg); border-bottom:1px solid var(--line); }
 nav.views a { padding:.25rem .7rem; border-radius:999px; font-size:.9rem; color:var(--muted); }
@@ -321,7 +333,7 @@ form.create { display:grid; gap:.4rem; padding:.5rem .7rem .7rem; max-width:420p
 form.create label { display:grid; gap:.15rem; font-size:.85rem; color:var(--muted); }
 input, select, button { font:inherit; padding:.35rem .45rem; border:1px solid var(--line);
          border-radius:5px; background:var(--bg); color:var(--fg); }
-button { background:var(--accent); border-color:var(--accent); color:#fff; cursor:pointer; }
+button { background:var(--accent); border-color:var(--accent); color:var(--on-accent); cursor:pointer; }
 .crumbs { margin-bottom:.6rem; color:var(--muted); }
 .cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:.8rem; }
 .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:.8rem; }
@@ -515,7 +527,8 @@ fn layout(
 ) -> Response {
     html! {
         (DOCTYPE)
-        html {
+        html data-accent=[app.and_then(|a| a.color.as_deref()).filter(|c| !c.starts_with('#'))]
+             style=[app.and_then(|a| a.color.as_deref()).filter(|c| c.starts_with('#')).map(|c| format!("--accent:{c}"))] {
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
@@ -527,7 +540,10 @@ fn layout(
                     a.brand href="/" { (root.title) }
                     nav.apps {
                         @for a in root.apps.values().filter(|a| root.can_access(a, viewer.0.as_deref())) {
-                            a.active[app.is_some_and(|x| x.name == a.name)] href=(a.base) { (a.title()) }
+                            a.active[app.is_some_and(|x| x.name == a.name)] href=(a.base) {
+                                span.dot style={ "--dot:" (accent_css(a.color.as_deref())) } {}
+                                (a.title())
+                            }
                         }
                     }
                     @if let Some(user) = &viewer.0 {
@@ -711,6 +727,15 @@ fn redirect_error(back: &str, msg: &str) -> Response {
 /// CSS color of an enum option: palette name or `#hex` (validated at load).
 fn color_css(color: &str) -> String {
     if color.starts_with('#') { color.to_string() } else { format!("var(--c-{color})") }
+}
+
+/// CSS color of an app accent (default: orange).
+fn accent_css(color: Option<&str>) -> String {
+    match color {
+        Some(c) if c.starts_with('#') => c.to_string(),
+        Some(c) => format!("var(--a-{c})"),
+        None => "var(--a-orange)".to_string(),
+    }
 }
 
 fn badge(label: &str, color: &str) -> Markup {
