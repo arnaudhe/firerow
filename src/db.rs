@@ -132,7 +132,14 @@ pub fn fetch_where(
         Filter::Link(col, None) => sql.push_str(&format!(" WHERE \"{col}\" IS NULL")),
     }
     for c in conditions {
-        let col = format!("\"{}\"", c.field);
+        let col = match &c.count {
+            Some((child, link)) => format!(
+                "(SELECT COUNT(*) FROM \"{}\" AS c WHERE c.\"{link}\" = \"{}\".id)",
+                cfg.sql(child),
+                cfg.sql(table)
+            ),
+            None => format!("\"{}\"", c.field),
+        };
         let vals: Vec<&String> = c.values.iter().flatten().collect();
         let has_null = c.values.iter().any(Option::is_none);
         let marks = vec!["?"; vals.len()].join(", ");
@@ -147,7 +154,11 @@ pub fn fetch_where(
         };
         sql.push_str(if sql.contains(" WHERE ") { " AND " } else { " WHERE " });
         sql.push_str(&cond);
-        args.extend(vals.into_iter().map(|v| Value::Text(v.clone())));
+        // A count has no column affinity: compare it with integers.
+        args.extend(vals.into_iter().map(|v| match (&c.count, v.parse::<i64>()) {
+            (Some(_), Ok(n)) => Value::Integer(n),
+            _ => Value::Text(v.clone()),
+        }));
     }
     let (sort_col, desc) = sort.unwrap_or(("id", false));
     sql.push_str(&format!(
@@ -632,6 +643,33 @@ apps:
 
         delete(&conn, a, "person", other).unwrap();
         assert_eq!(count(&conn, "person"), 1); // Other, Pierre and Julien are gone
+    }
+
+    #[test]
+    fn filter_on_child_count() {
+        let (conn, cfg) = app();
+        let a = &cfg.apps["t"];
+        let jean = insert(&conn, a, "person", None, &form(&[("name", "Jean")])).unwrap();
+        let pierre = insert(&conn, a, "person", Some(jean), &form(&[("name", "Pierre")])).unwrap();
+        insert(&conn, a, "person", Some(pierre), &form(&[("name", "Julien")])).unwrap();
+        let lyon = insert(&conn, a, "site", None, &form(&[("name", "Lyon")])).unwrap();
+        insert(&conn, a, "site", None, &form(&[("name", "Paris")])).unwrap();
+        insert(&conn, a, "event", Some(lyon), &form(&[("title", "A")])).unwrap();
+
+        let names = |table: &str, yaml: &str| -> Vec<String> {
+            let opts: crate::config::RowOptions = serde_yaml::from_str(yaml).unwrap();
+            let conds = opts.conditions(a, table).unwrap();
+            fetch_where(&conn, a, table, Filter::All, &conds, None)
+                .unwrap()
+                .iter()
+                .map(|r| show(&r.values[0]))
+                .collect()
+        };
+        assert_eq!(names("person", "filter: { count(person): 0 }"), ["Julien"]);
+        assert_eq!(names("person", "filter: { count(person): { not: 0 } }"), ["Jean", "Pierre"]);
+        assert_eq!(names("site", "filter: { count(event): 0 }"), ["Paris"]);
+        let bad: crate::config::RowOptions = serde_yaml::from_str("filter: { count(year): 0 }").unwrap();
+        assert!(bad.conditions(a, "site").is_err()); // year is not linked to site
     }
 
     #[test]

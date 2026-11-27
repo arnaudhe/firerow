@@ -321,16 +321,31 @@ pub enum FilterValues {
 /// A filter condition, resolved: `None` stands for NULL.
 #[derive(Debug, Clone)]
 pub struct Condition {
+    /// Field name, or `count(<table>)` for a number of linked rows.
     pub field: String,
+    /// For `count(...)`: the linked table and its link column.
+    pub count: Option<(String, String)>,
     pub values: Vec<Option<String>>,
     pub negate: bool,
 }
 
 impl RowOptions {
-    pub fn conditions(&self) -> Result<Vec<Condition>> {
+    /// Filter conditions on rows of `table` of `app`.
+    pub fn conditions(&self, app: &App, table: &str) -> Result<Vec<Condition>> {
         self.filter
             .iter()
             .map(|(field, def)| {
+                // `count(event)` / `count(event.year)`: rows linked like a path step.
+                let count = match field.strip_prefix("count(").and_then(|r| r.strip_suffix(')')) {
+                    Some(inner) => {
+                        let steps = app
+                            .resolve_path(&[table.to_string(), inner.trim().to_string()])
+                            .with_context(|| format!("filter '{field}'"))?;
+                        let step = &steps[1];
+                        Some((step.table.clone(), step.link.clone().unwrap_or_default()))
+                    }
+                    None => None,
+                };
                 let (values, negate) = match def {
                     FilterDef::Not { not } => (not, true),
                     FilterDef::Is(v) => (v, false),
@@ -348,8 +363,11 @@ impl RowOptions {
                         serde_yaml::Value::String(s) => Ok(Some(s.clone())),
                         _ => bail!("filter on '{field}': values must be scalars"),
                     })
-                    .collect::<Result<_>>()?;
-                Ok(Condition { field: field.clone(), values, negate })
+                    .collect::<Result<Vec<_>>>()?;
+                if count.is_some() && values.iter().any(|v| v.as_deref().and_then(|v| v.parse::<i64>().ok()).is_none()) {
+                    bail!("filter on '{field}': counts must be whole numbers");
+                }
+                Ok(Condition { field: field.clone(), count, values, negate })
             })
             .collect()
     }
@@ -358,9 +376,11 @@ impl RowOptions {
         self.sort.as_deref().map(|s| (s, self.desc))
     }
 
-    fn validate(&self, t: &Table, table: &str) -> Result<()> {
-        self.conditions()?;
-        for f in self.filter.keys().chain(self.sort.iter()).chain(self.group.iter()) {
+    fn validate(&self, app: &App, table: &str) -> Result<()> {
+        let t = &app.tables[table];
+        self.conditions(app, table)?;
+        let fields = self.filter.keys().filter(|k| !k.starts_with("count("));
+        for f in fields.chain(self.sort.iter()).chain(self.group.iter()) {
             if !t.fields.contains_key(f) && f != "id" {
                 bail!("unknown field '{f}' in table '{table}'");
             }
@@ -589,7 +609,7 @@ impl App {
                 ViewKind::List { .. } => {}
             }
             if let ViewKind::List { table, rows, .. } | ViewKind::Split { table, rows, .. } = &view.kind {
-                rows.validate(&self.tables[table], table).with_context(|| format!("view '{vname}'"))?;
+                rows.validate(self, table).with_context(|| format!("view '{vname}'"))?;
             }
             if let ViewKind::List { table, columns, .. } = &view.kind {
                 let t = &self.tables[table];

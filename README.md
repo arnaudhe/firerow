@@ -217,6 +217,10 @@ events:
 - `filter` restreint les lignes affichées (en SQL). Pour un champ `relation`,
   la valeur est l'`id` de la ligne cible. `{ not: x }` garde aussi les lignes
   sans valeur.
+- `count(<table>)` filtre sur le nombre de lignes liées, résolu comme une
+  étape de `path` (enfants via `parent`, ou relation ; `count(event.year)` si
+  plusieurs relations) : `count(person): 0` (personnes sans enfant),
+  `count(event): { not: 0 }` (sites qui ont au moins un événement).
 - `sort` / `desc` fixent l'ordre ; dans une table, un clic sur un en-tête
   re-trie ensuite.
 - `group` ajoute une barre d'onglets « All » + une par valeur, avec le nombre

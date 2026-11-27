@@ -1455,7 +1455,7 @@ fn list_view(
 ) -> Result<Markup, AppError> {
     let default = RowOptions::default();
     let opts = opts.unwrap_or(&default);
-    let rows = db::fetch_where(conn, cfg, table, Filter::All, &opts.conditions()?, opts.sort())?;
+    let rows = db::fetch_where(conn, cfg, table, Filter::All, &opts.conditions(cfg, table)?, opts.sort())?;
     let base = match view {
         Some(v) => format!("{}/v/{v}", cfg.base),
         None => format!("{}/t/{table}", cfg.base),
@@ -1823,7 +1823,7 @@ fn split_view(
     sel: Option<&str>,
     error: Option<&str>,
 ) -> Result<Markup, AppError> {
-    let all = db::fetch_where(conn, cfg, table, Filter::All, &opts.conditions()?, opts.sort())?;
+    let all = db::fetch_where(conn, cfg, table, Filter::All, &opts.conditions(cfg, table)?, opts.sort())?;
     let base_url = format!("{}/v/{view}", cfg.base);
     let grouped = Grouped::new(cfg, conn, table, opts.group.as_deref(), &all, group)?;
     let bar = grouped.bar(&|g| view_url(&base_url, g, None));
