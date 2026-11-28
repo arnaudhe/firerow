@@ -73,6 +73,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/a/{app}/unlink/{table}/{id}", post(unlink))
         .route("/a/{app}/set/{table}/{id}", post(set))
         .route("/assets/{file}", get(asset))
+        .route("/api", get(api_apps))
+        .route("/api/{app}", get(api_schema))
+        .route("/api/{app}/{table}", get(api_list).post(api_create))
+        .route("/api/{app}/{table}/{id}", get(api_get).patch(api_update).delete(api_delete))
         .route("/login", get(login_page).post(login))
         .route("/logout", post(logout))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth))
@@ -86,8 +90,14 @@ pub fn router(state: Arc<AppState>) -> Router {
 /// refuses access to apps the user is not allowed to use.
 async fn require_auth(State(st): St, mut req: Request, next: Next) -> Response {
     // Cross-site request forgery: changes only from our own pages.
-    if req.method() == axum::http::Method::POST && !same_origin(req.headers()) {
+    let method = req.method().clone();
+    let changes = !matches!(method, axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS);
+    if changes && !same_origin(req.headers()) {
         return (StatusCode::FORBIDDEN, "Cross-site request refused.").into_response();
+    }
+    // The API authenticates its requests itself (tokens), and answers in JSON.
+    if req.uri().path() == "/api" || req.uri().path().starts_with("/api/") {
+        return next.run(req).await;
     }
     let user = auth::cookie_token(req.headers()).and_then(|t| st.sessions.user(&t));
     let path = req.uri().path().to_string();
@@ -304,12 +314,14 @@ fn error_banner(q: &PageQuery) -> Markup {
 // ---------------------------------------------------------------------------
 // Pages
 
+mod api;
 mod assets;
 mod forms;
 mod render;
 mod session;
 mod views;
 
+use api::*;
 use assets::*;
 use forms::*;
 use render::*;

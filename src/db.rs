@@ -486,8 +486,11 @@ pub fn set_field(conn: &Connection, cfg: &App, table: &str, id: i64, field: &str
         return Err(format!("record #{id} does not exist"));
     }
     let value = field_value(conn, cfg, field, f, raw.trim())?;
-    conn.execute(&format!("UPDATE \"{}\" SET \"{field}\" = ? WHERE id = ?", cfg.sql(table)), rusqlite::params![value, id])
-        .map_err(|e| e.to_string())?;
+    conn.execute(
+        &format!("UPDATE \"{}\" SET \"{field}\" = ? WHERE id = ?", cfg.sql(table)),
+        rusqlite::params![value, id],
+    )
+    .map_err(|e| e.to_string())?;
     Ok(())
 }
 

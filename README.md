@@ -26,7 +26,8 @@ single Rust binary — styles, scripts and icon included.
   preview), link / unlink related rows.
 - **Several apps** in one instance, each with its own tables, views, users,
   color and theme. Four themes: `default`, `geek`, `classy`, `soft`.
-- **Users** with salted Argon2id password hashes and per-app access.
+- **Users** with salted Argon2id password hashes and per-app read or write access.
+- **JSON API** for every table, with bearer tokens.
 
 ## Quick start
 
@@ -89,7 +90,7 @@ apps:
 - [Apps](#apps) · [Tables and fields](#tables-and-fields) · [Labels and formats](#labels-and-formats)
 - [Computed fields](#computed-fields) · [Views](#views) · [Records](#records)
 - [Initial data](#initial-data) · [Themes](#themes) · [Users and access](#users-and-access)
-- [Storage](#storage) · [Development](#development)
+- [JSON API](#json-api) · [Storage](#storage) · [Development](#development)
 
 ### Apps
 
@@ -326,6 +327,55 @@ authentication is disabled (with a warning). Sessions are kept in memory (a
 restart logs everyone out) in an `HttpOnly`, `SameSite=Lax` cookie; serve the
 app behind HTTPS in production.
 
+### JSON API
+
+Every app is available as JSON under `/api/`:
+
+| request | |
+|---|---|
+| `GET /api` | apps the caller may use, with its access (`read` / `write`) |
+| `GET /api/<app>` | schema: tables, parents, fields (type, label, required, computed, enum values, relation target) |
+| `GET /api/<app>/<table>` | rows: `?limit=` (default 100, max 1000), `offset`, `sort`, `desc=true`, `parent=<id>`, `<field>=<value>` (empty = no value); answers `{total, limit, offset, rows}` |
+| `GET /api/<app>/<table>/<id>` | one row |
+| `POST /api/<app>/<table>` | create (201): `{"parent_id": 1, "fields": {"title": "…", "year": 2}}` |
+| `PATCH /api/<app>/<table>/<id>` | change the given fields (and `parent_id`), keep the others |
+| `DELETE /api/<app>/<table>/<id>` | delete with its children; answers `{deleted: {table: n}, unlinked: [...]}` |
+
+A row is `{"id", "parent_id" (tables with a parent), "label", "fields": {...}}`;
+computed fields are included and cannot be set; relations are ids. Writes
+are validated like forms. Errors are `{"error": "…"}` with 400 (invalid),
+401 (no or bad token), 403 (no access, read-only), 404.
+
+**Authentication.** Send `Authorization: Bearer <token>`. Create a token with
+
+```bash
+cargo run -- new-token
+# token:  frw_6abb…      → give it to the client (shown once)
+# config: sha256:d9b1…   → put it in the user's `tokens`
+```
+
+```yaml
+users:
+  bot:                       # an API-only account: no password, no web login
+    tokens: ["sha256:d9b1…"]
+apps:
+  org: { users: { admin: write, bot: write }, … }
+```
+
+Only the token's SHA-256 digest is stored, so the config holds no usable
+secret. Tokens are 256 random bits, so a fast hash is safe (passwords use
+Argon2id because they can be guessed). A token acts as its user, with the
+same per-app access; a user may have several tokens (one per client, removed
+to revoke it). A logged-in browser can also call the API with its session
+cookie; cross-site changes are refused. Without `users`, the API is open,
+like the pages. The demo's `bot` token is
+`frw_6abbcf1b20a9c9ddbf55a0b1ade3f6c507d67dff21d3d5f33dc5f50308997355`:
+
+```bash
+curl -H "Authorization: Bearer frw_6abbcf1b20a9c9ddbf55a0b1ade3f6c507d67dff21d3d5f33dc5f50308997355" \
+  "http://127.0.0.1:8080/api/org/event?status=planned&sort=starts_at"
+```
+
 ### Storage
 
 - Table `site` of app `org` is stored as `org_site`, with an `id`, a
@@ -354,6 +404,7 @@ cargo run -- --help
 | `src/web/views.rs` | pages: home, overview, list / columns / split / tree views, record pages |
 | `src/web/render.rs` | values, table cards, item columns, record content |
 | `src/web/forms.rs` | create / edit / delete / link dialogs and their POST handlers |
+| `src/web/api.rs` | the JSON API and its token authentication |
 | `src/web/session.rs`, `src/web/assets.rs` | login / logout; assets and icons |
 | `src/assets/` | `app.css`, `app.js`, `themes/*.css`, `icon.svg` — compiled into the binary, served under `/assets/` with a content hash |
 

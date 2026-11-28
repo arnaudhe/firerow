@@ -14,9 +14,11 @@ async fn main() -> Result<()> {
     let arg = std::env::args_os().nth(1);
     match arg.as_ref().and_then(|a| a.to_str()) {
         Some("hash-password") => return auth::hash_password_cli(),
+        Some("new-token") => return auth::new_token_cli(),
         Some("-h" | "--help") => {
             println!("usage: firerow [CONFIG.yaml]     serve the app (default: firerow.yaml)");
             println!("       firerow hash-password     hash a password for the 'users' section");
+            println!("       firerow new-token         create an API token (and its digest for the config)");
             return Ok(());
         }
         _ => {}

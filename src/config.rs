@@ -23,13 +23,20 @@ pub struct Config {
     #[serde(default)]
     pub users: IndexMap<String, User>,
     pub apps: IndexMap<String, App>,
+    /// Token digest → user (filled at load).
+    #[serde(skip)]
+    pub token_users: std::collections::HashMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct User {
-    /// Argon2 PHC hash, as printed by `firerow hash-password`.
-    pub password: String,
+    /// Argon2 PHC hash, as printed by `firerow hash-password`. Without one,
+    /// the user cannot log in to the web pages (an API-only account).
+    pub password: Option<String>,
+    /// API tokens, as `sha256:<hex>` digests printed by `firerow new-token`.
+    #[serde(default)]
+    pub tokens: Vec<String>,
 }
 
 /// An application: an isolated set of tables and views, shown as a tab.
@@ -351,7 +358,7 @@ impl Field {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FieldType {
     #[default]
@@ -643,7 +650,18 @@ impl Config {
             if name.is_empty() || name.contains(char::is_whitespace) {
                 bail!("invalid user name '{name}'");
             }
-            crate::auth::check_hash(&user.password).with_context(|| format!("user '{name}'"))?;
+            if let Some(p) = &user.password {
+                crate::auth::check_hash(p).with_context(|| format!("user '{name}'"))?;
+            }
+            for t in &user.tokens {
+                crate::auth::check_token_digest(t).with_context(|| format!("user '{name}'"))?;
+                if let Some(other) = cfg.token_users.insert(t.clone(), name.clone()) {
+                    bail!("users '{other}' and '{name}' share a token");
+                }
+            }
+            if user.password.is_none() && user.tokens.is_empty() {
+                bail!("user '{name}' has neither a password nor a token");
+            }
         }
         let mut sql_names: std::collections::HashMap<String, String> = Default::default();
         for (name, app) in cfg.apps.iter_mut() {

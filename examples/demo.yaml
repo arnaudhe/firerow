@@ -15,6 +15,10 @@ users:
   user:
     password: "$argon2id$v=19$m=19456,t=2,p=1$ZjCYpi1MU0ei0eUTOSsq7w$13AXfxeidhMARpH4ICNPkwSr32gD321eU0AgnfOBvaw"
 
+  bot:                      # API only (no password): Authorization: Bearer <token>
+    tokens:                 # digests from `firerow new-token`; demo token:
+      - "sha256:d9b173127ae3412b652c0d6920815b58b59af1de6ba21fac95003c9d47584bdc"   # frw_6abbcf1b20a9c9ddbf55a0b1ade3f6c507d67dff21d3d5f33dc5f50308997355
+
 # The config defines several apps, each with its own isolated tables and views.
 # Tables of app `org` are stored in SQLite as `org_<table>`.
 #
@@ -27,7 +31,7 @@ apps:
     title: Organisation
     description: Venues, their events over the years, and the people who run them.
     color: blue                 # accent color: blue, green, orange, purple, red, teal, pink, yellow, gray or #hex
-    users: { admin: write, user: read }   # allowed users: write (create, edit, delete, link) or read
+    users: { admin: write, user: read, bot: write }   # allowed users: write (create, edit, delete, link) or read
     tables:
       site:
         label: Sites
@@ -173,7 +177,7 @@ apps:
     theme: classy               # this app's look
     description: A family tree over four generations.
     color: green
-    users: [admin]
+    users: { admin: write, bot: read }
     tables:
       person:
         label: People

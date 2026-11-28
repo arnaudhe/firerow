@@ -42,7 +42,7 @@ pub(super) async fn login_page(State(st): St, Query(q): Query<LoginQuery>) -> Re
 
 pub(super) async fn login(State(st): St, Form(f): Form<LoginForm>) -> Page {
     let next = safe_next(f.next.as_deref()).to_string();
-    let hash = st.cfg.users.get(&f.username).map(|u| u.password.clone());
+    let hash = st.cfg.users.get(&f.username).and_then(|u| u.password.clone());
     let password = f.password;
     // Argon2 is deliberately slow: keep it off the async workers.
     let ok = tokio::task::spawn_blocking(move || auth::verify(hash.as_deref(), &password)).await?;

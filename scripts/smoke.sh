@@ -48,4 +48,21 @@ check "delete" "$(post /a/org/delete/site/2 -d _return=/a/org/t/site)" "$B/a/org
 check "cascade" "$(code -b "$A" $B/a/org/t/event/5)" 404
 check "saved" "$(curl -s -b "$A" $B/a/org/t/site | grep -c Test2)" 1
 
+# API (demo token of the API-only user `bot`)
+T="Authorization: Bearer frw_6abbcf1b20a9c9ddbf55a0b1ade3f6c507d67dff21d3d5f33dc5f50308997355"
+J="content-type: application/json"
+check "api no auth" "$(code $B/api)" 401
+check "api bad token" "$(code -H 'Authorization: Bearer frw_x' $B/api)" 401
+check "api apps" "$(code -H "$T" $B/api)" 200
+check "api schema" "$(code -H "$T" $B/api/org)" 200
+check "api list" "$(curl -s -H "$T" "$B/api/org/event?status=planned&limit=1" | grep -co '"limit":1,"offset":0,"rows":\[{')" 1
+check "api get" "$(code -H "$T" $B/api/org/event/1)" 200
+check "api create" "$(code -H "$T" -H "$J" -X POST $B/api/org/event -d '{"parent_id":1,"fields":{"title":"API","year":1,"status":"planned"}}')" 201
+check "api invalid" "$(code -H "$T" -H "$J" -X POST $B/api/org/event -d '{"parent_id":1,"fields":{"title":"x","year":1,"status":"bogus"}}')" 400
+check "api bad json" "$(code -H "$T" -H "$J" -X POST $B/api/org/event -d '{"nope":1}')" 400
+check "api patch" "$(curl -s -H "$T" -H "$J" -X PATCH $B/api/org/event/1 -d '{"fields":{"days":9}}' | grep -o '"days":9')" '"days":9'
+check "api read-only" "$(code -H "$T" -H "$J" -X POST $B/api/family/person -d '{"fields":{"name":"X"}}')" 403
+check "api delete" "$(code -H "$T" -X DELETE $B/api/org/event/1)" 200
+check "api gone" "$(code -H "$T" $B/api/org/event/1)" 404
+
 if [ $fail = 0 ]; then echo "smoke test passed"; else echo "smoke test FAILED (log: $tmp/server.log)"; exit 1; fi
