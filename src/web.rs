@@ -645,6 +645,55 @@ if (!('command' in HTMLButtonElement.prototype)) {
     else if (c === 'close') d.close();
   });
 }
+
+// Split views: selecting a row loads the right pane only, so the list keeps
+// its scroll position and filter; the URL follows (back / forward work).
+// After a real reload (a form submitted from the pane), the list scroll is
+// restored and the selected row brought into view.
+const split = document.querySelector('.split-view');
+if (split) {
+  const listBox = () => split.querySelector('.split-list ul.items');
+  const key = 'firerow:split-scroll:' + location.pathname;
+  const list = listBox();
+  if (list) {
+    try { const y = sessionStorage.getItem(key); if (y !== null) list.scrollTop = +y; } catch (e) {}
+    const sel = list.querySelector('li.item.sel');
+    if (sel) {
+      const r = sel.getBoundingClientRect(), lr = list.getBoundingClientRect();
+      if (r.top < lr.top || r.bottom > lr.bottom) sel.scrollIntoView({ block: 'nearest' });
+    }
+    window.addEventListener('pagehide', () => {
+      try { sessionStorage.setItem(key, String(listBox().scrollTop)); } catch (e) {}
+    });
+  }
+  const load = async (href, push) => {
+    let doc;
+    try {
+      const res = await fetch(href);
+      if (!res.ok || res.redirected) throw new Error('reload');
+      doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+    } catch (e) { location.href = href; return; }
+    const pane = doc.querySelector('.split-pane');
+    if (!pane) { location.href = href; return; }
+    const current = split.querySelector('.split-pane');
+    current.replaceWith(document.adoptNode(pane));
+    const id = new URL(href, location.href).searchParams.get('sel');
+    split.querySelectorAll('.split-list li.item').forEach(li => li.classList.toggle('sel', li.dataset.id === id));
+    initTables(pane);
+    initColumns(pane);
+    if (push) history.pushState({ split: true }, '', href);
+    // On narrow screens the pane is below the list: show it.
+    if (window.matchMedia('(max-width: 760px)').matches) pane.scrollIntoView({ block: 'start' });
+  };
+  split.querySelector('.split-list').addEventListener('click', e => {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const a = e.target.closest('a.card-item');
+    if (!a) return;
+    e.preventDefault();
+    load(a.href, true);
+  });
+  window.addEventListener('popstate', () => load(location.href, false));
+}
 "#;
 
 /// Page skeleton: a top bar with the apps as tabs, then a bar with the views
@@ -1988,7 +2037,7 @@ fn item_column(cfg: &App, conn: &Connection, c: ItemColumn) -> Result<Markup, Ap
             @if c.rows.is_empty() { div.empty { "Nothing here yet" } }
             ul.items {
                 @for r in c.rows {
-                    li.item.sel[c.selected == Some(r.id)] {
+                    li.item.sel[c.selected == Some(r.id)] data-id=(r.id) {
                         a.card-item href=((c.href)(r)) {
                             div.item-top {
                                 span.item-label { (db::label(t, r)) }
