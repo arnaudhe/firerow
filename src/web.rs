@@ -290,20 +290,27 @@ table.data th { font-size:.8rem; text-transform:uppercase; letter-spacing:.03em;
         border:1px solid var(--line); margin-left:.4rem; vertical-align:1px; }
 input.filter { width:calc(100% - 1.2rem); margin:.6rem .6rem 0; padding:.35rem .6rem; font-size:.88rem; }
 ul.items { list-style:none; margin:0; padding:.4rem; display:grid; gap:2px; }
-li.item { display:flex; align-items:flex-start; border-radius:8px; border-left:3px solid transparent; }
+li.item { position:relative; padding:.5rem .55rem .5rem .6rem; border-radius:8px; border-left:3px solid transparent; }
 li.item:hover { background:var(--bg); }
 li.item.sel { background:var(--accent-bg); border-left-color:var(--accent); }
 li.item.sel .item-label { color:var(--accent); }
-a.card-item { display:block; flex:1; min-width:0; padding:.5rem .3rem .5rem .6rem; color:var(--fg); }
+li.item:has(a.card-item:focus-visible) { outline:2px solid var(--accent); outline-offset:-2px; }
+a.card-item { color:var(--fg); min-width:0; outline:none; }
 a.card-item:hover { text-decoration:none; }
-a.open { display:flex; padding:.5rem .55rem; margin:.1rem .1rem 0 0; border-radius:6px; color:var(--muted);
+a.card-item::after { content:""; position:absolute; inset:0; border-radius:8px; } /* the whole item is the link */
+.item-top { display:flex; align-items:center; gap:.3rem; }
+/* No break between the label and the icon (their common parent is nowrap),
+   the label itself still wraps. */
+.label-line { flex:1; min-width:0; white-space:nowrap; }
+.label-line .item-label { white-space:normal; overflow-wrap:break-word; }
+.item-label { font-weight:550; }
+a.open { position:relative; z-index:1; display:inline-flex; vertical-align:-3px; padding:.15rem; margin-left:.3rem; border-radius:5px; color:var(--muted);
          opacity:0; transition:opacity .1s; }
 li.item:hover a.open, li.item.sel a.open, a.open:focus-visible { opacity:1; }
 a.open:hover { color:var(--accent); background:var(--card); }
+a.open:focus-visible { outline:2px solid var(--accent); outline-offset:0; }
 @media (hover: none) { a.open { opacity:.7; } }
-a.card-item:focus-visible, a.open:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; border-radius:6px; }
-.item-top { display:flex; align-items:center; gap:.3rem; }
-.item-label { flex:1; font-weight:550; min-width:0; overflow-wrap:anywhere; }
+.item-top .pill { margin-left:0; }
 .chev { color:var(--muted); font-size:1.1rem; line-height:1; }
 .item-meta { display:flex; flex-wrap:wrap; gap:.2rem .7rem; font-size:.8rem; color:var(--muted); }
 .item-meta:not(:empty) { margin-top:.25rem; }
@@ -1994,14 +2001,26 @@ fn item_column(cfg: &App, conn: &Connection, c: ItemColumn) -> Result<Markup, Ap
             @if c.rows.is_empty() { div.empty { "Nothing here yet" } }
             ul.items {
                 @for r in c.rows {
+                    // The item link covers the whole item (stretched with CSS); the
+                    // open-details button sits on top of it, right after the label,
+                    // so the right side only holds the navigation (count + chevron).
                     li.item.sel[c.selected == Some(r.id)] data-id=(r.id) {
-                        a.card-item href=((c.href)(r)) {
-                            div.item-top {
-                                span.item-label { (db::label(t, r)) }
-                                @if let Some(n) = c.counts.get(&r.id) { span.pill { (n) } }
-                                @if c.chevron { span.chev { "›" } }
+                        div.item-top {
+                            // Inline, so that the icon follows the last word of a wrapped label.
+                            span.label-line {
+                                a.card-item href=((c.href)(r)) { span.item-label { (db::label(t, r)) } }
+                                @if c.open_button {
+                                    // Word joiner: no line break between the label and the icon.
+                                    "\u{2060}"
+                                    a.open href={ (cfg.base) "/t/" (table) "/" (r.id) } title="Open details" aria-label="Open details" {
+                                        (PreEscaped(ICON_OPEN))
+                                    }
+                                }
                             }
-                            div.item-meta {
+                            @if let Some(n) = c.counts.get(&r.id) { span.pill { (n) } }
+                            @if c.chevron { span.chev { "›" } }
+                        }
+                        div.item-meta {
                                 // The configured fields, in their order.
                                 @for (fi, name, def) in shown.iter().filter_map(|n| t.fields.get_full(n.as_str())) {
                                     @if r.values[fi] != rusqlite::types::Value::Null {
@@ -2014,12 +2033,6 @@ fn item_column(cfg: &App, conn: &Connection, c: ItemColumn) -> Result<Markup, Ap
                                         }
                                     }
                                 }
-                            }
-                        }
-                        @if c.open_button {
-                            a.open href={ (cfg.base) "/t/" (table) "/" (r.id) } title="Open details" aria-label="Open details" {
-                                (PreEscaped(ICON_OPEN))
-                            }
                         }
                     }
                 }
