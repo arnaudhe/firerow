@@ -249,6 +249,8 @@ const ICON_OPEN: &str = r#"<svg width="15" height="15" viewBox="0 0 24 24" fill=
 
 /// Columns and split lists: the filter box.
 const JS: &str = include_str!("assets/app.js");
+/// The application icon (a flame cut into table rows).
+const ICON: &str = include_str!("assets/icon.svg");
 
 /// Short content hash, used as a version in asset URLs so they can be cached for good.
 fn content_hash(content: &str) -> String {
@@ -263,6 +265,11 @@ fn css_version() -> &'static str {
     V.get_or_init(|| content_hash(CSS))
 }
 
+fn icon_version() -> &'static str {
+    static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    V.get_or_init(|| content_hash(ICON))
+}
+
 fn js_version() -> &'static str {
     static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     V.get_or_init(|| content_hash(JS))
@@ -273,6 +280,7 @@ async fn asset(Path(file): Path<String>) -> Response {
     let (body, mime) = match file.as_str() {
         "app.css" => (CSS, "text/css; charset=utf-8"),
         "app.js" => (JS, "text/javascript; charset=utf-8"),
+        "icon.svg" => (ICON, "image/svg+xml"),
         _ => return (StatusCode::NOT_FOUND, "not found").into_response(),
     };
     (
@@ -302,10 +310,14 @@ fn layout(
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (title) " · " (root.title) }
                 link rel="stylesheet" href={ "/assets/app.css?v=" (css_version()) };
+                link rel="icon" type="image/svg+xml" href={ "/assets/icon.svg?v=" (icon_version()) };
             }
             body {
                 header {
-                    a.brand href="/" { (root.title) }
+                    a.brand href="/" {
+                        img.brand-icon src={ "/assets/icon.svg?v=" (icon_version()) } alt="" width="20" height="20";
+                        (root.title)
+                    }
                     nav.apps {
                         @for a in root.apps.values().filter(|a| root.can_access(a, viewer.0.as_deref())) {
                             a.active[app.is_some_and(|x| x.name == a.name)] href=(a.base) {

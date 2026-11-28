@@ -1,406 +1,334 @@
-# firerow
+<p align="center"><img src="docs/icon.svg" width="88" height="88" alt=""></p>
 
-Viewer web pour une base SQLite à données hiérarchiques (site › événement,
-personne › enfant, site › rôle › utilisateur…). Les applications, leurs schémas
-et leurs vues sont entièrement définis dans un fichier YAML.
+<h1 align="center">firerow</h1>
+
+<p align="center">
+A web app for SQLite data, entirely described in one YAML file:<br>
+schema, relations, computed fields, views, users and look.
+</p>
+
+![Columns view](docs/screenshots/columns.png)
+
+firerow turns a YAML description of your tables into a browsable, editable web
+interface backed by SQLite. It shines with hierarchical and related data
+(venues › events, people › children, sites › roles › users…), and runs as a
+single Rust binary — styles, scripts and icon included.
+
+- **Schema in YAML**: string, number, date, datetime, enum, url and relation
+  fields; parent / child hierarchies, recursive tables; tables and columns are
+  created at startup.
+- **Computed fields**: format strings, formulas, lookups into linked rows,
+  counts and sums — all computed in SQL, so you can sort, filter and group on
+  them.
+- **Views**: tables with sorting, filtering and grouping, Finder-like columns,
+  list & details (split), trees.
+- **Records**: details in a modal, create / edit / delete (with a cascade
+  preview), link / unlink related rows.
+- **Several apps** in one instance, each with its own tables, views, users,
+  color and theme. Four themes: `default`, `geek`, `classy`, `soft`.
+- **Users** with salted Argon2id password hashes and per-app access.
+
+## Quick start
 
 ```bash
 cargo run -- examples/demo.yaml
-# → http://127.0.0.1:8080
 ```
 
-Comptes de démo : `admin` / `admin` (toutes les applications) et `user` / `user`
-(application « Organisation » seulement).
+Open <http://127.0.0.1:8080> and log in as `admin` / `admin` (both apps) or
+`user` / `user` (Organisation only). The demo fills itself on the first run
+from `examples/demo.seed.yaml`; delete `examples/demo.db` to start over.
 
-La démo se remplit au premier lancement avec les données de
-`examples/demo.seed.yaml`. Pour repartir de zéro, supprimer `examples/demo.db`.
+## Screenshots
 
-## Configuration
+| | |
+|---|---|
+| ![Table grouped by status](docs/screenshots/table.png) **Tables** — sortable, filterable, grouped in tabs | ![Record modal](docs/screenshots/modal.png) **Record details** in a modal, with edit and delete |
+| ![Split view, classy theme](docs/screenshots/split-classy.png) **Split view** — list & details (theme `classy`) | ![Columns, geek theme](docs/screenshots/columns-geek.png) **Columns** in the `geek` theme |
+| ![App overview](docs/screenshots/overview.png) **Overview** of an app: views and tables | ![Delete confirmation](docs/screenshots/delete.png) **Delete** shows what goes with the record |
+
+## A first configuration
 
 ```yaml
-title: Demo
-database: demo.db        # relatif au fichier de config ; créé si absent
-seed: demo.seed.yaml     # optionnel : données initiales
+title: My data
+database: data.db            # relative to this file, created if missing
+seed: data.seed.yaml         # optional initial data
 server: { host: 127.0.0.1, port: 8080 }
 
-users:                           # comptes (optionnel : sans comptes, pas d'authentification)
-  admin: { password: "$argon2id$v=19$m=19456,t=2,p=1$…" }
-  user:  { password: "$argon2id$v=19$m=19456,t=2,p=1$…" }
-
 apps:
-  org:                           # une application = des tables et des vues isolées
+  org:
     title: Organisation
-    color: blue                  # couleur d'accent de l'application
-    users: [admin, user]         # utilisateurs autorisés (défaut : tous les comptes)
+    color: blue
     tables:
       site:
-        label: Sites                 # optionnel
-        display: "{name} ({city})"   # gabarit d'affichage d'une ligne (défaut : 1er champ)
+        display: "{name} ({city})"
         fields:
-          name: { type: string, required: true, label: Nom }
-          city: string               # forme courte : nom: type
-      year:
-        fields: { year: number }
+          name: { type: string, required: true }
+          city: string
+          events: { count: event }                  # computed: number of events
       event:
-        parent: site                 # chaque événement appartient à un site…
+        parent: { table: site, label: Venue }       # each event belongs to a site
         fields:
-          title: string
-          year: { type: relation, table: year }   # …et est lié à une année
-          status:                                 # liste de valeurs
+          title: { type: string, required: true }
+          starts_at: datetime
+          status:
             type: enum
             values:
-              - { value: planned,   label: Prévu,   color: blue }
-              - { value: confirmed, label: Confirmé, color: green }
-          category: { type: category, values: [salon, festival] }
+              - { value: planned,   label: Planned,   color: blue }
+              - { value: confirmed, label: Confirmed, color: green }
     views:
-      sites:
-        type: columns
-        path: [site, event]                         # via le parent
-        fields: { event: [status, year] }           # champs affichés sous chaque ligne
-      years: { type: columns, path: [year, event] }   # via la relation (ou event.year)
-      list:  { type: list, table: event, sort: title }
-
-  family:
-    title: Famille
-    users: [admin]
-    tables:
-      person:
-        parent:                      # table récursive (personne / enfant)
-          table: person
-          label: Parent              # nom du lien, vu depuis une personne
-          children: Enfants          # nom de la liste, vue depuis le parent
-        fields: { name: string, birth: date }
-    views:
-      tree: { type: tree, path: [person], max_depth: 20 }
+      sites:  { type: columns, path: [site, event], fields: { event: [status, starts_at] } }
+      events: { type: list, table: event, sort: starts_at, group: status }
 ```
 
-### Utilisateurs et droits d'accès
+`examples/demo.yaml` uses nearly every feature and is a good reference.
 
-La section `users` liste les comptes. Les mots de passe sont stockés sous forme
-de hash **Argon2id salé** (format PHC : `$argon2id$v=19$m=…,t=…,p=…$<sel>$<hash>`),
-générés avec la commande intégrée :
+---
 
-```bash
-cargo run -- hash-password
-```
+## Reference
 
-Elle demande le mot de passe deux fois (sans l'afficher) et imprime le hash à
-copier dans la config. Elle lit aussi une ligne sur l'entrée standard, pour un
-script :
+- [Apps](#apps) · [Tables and fields](#tables-and-fields) · [Labels and formats](#labels-and-formats)
+- [Computed fields](#computed-fields) · [Views](#views) · [Records](#records)
+- [Initial data](#initial-data) · [Themes](#themes) · [Users and access](#users-and-access)
+- [Storage](#storage) · [Development](#development)
 
-```bash
-echo 'mon mot de passe' | firerow hash-password
-```
+### Apps
 
-Chaque appel produit un sel aléatoire différent, donc un hash différent pour un
-même mot de passe.
+An app groups its own tables and views; parents, relations and views only
+refer to tables of the same app. Apps are shown as tabs, their views in a bar
+below, and each app has an **Overview** page (key figures, views, tables and
+their links).
 
-Chaque application peut restreindre son accès avec `users: [...]` ; sans cette
-clé, tous les comptes y ont accès. Un utilisateur ne voit dans le bandeau que
-les applications auxquelles il a droit ; les autres répondent `403`, y compris
-pour les créations.
+| key | |
+|---|---|
+| `title`, `description` | shown in the tabs and on the overview |
+| `color` | accent color: `blue`, `green`, `orange`, `purple`, `red`, `teal`, `pink`, `yellow`, `gray` (each with a dark-mode variant) or `#rrggbb` |
+| `theme` | overrides the global `theme` |
+| `users` | accounts allowed in the app (default: all) |
 
-Sans section `users`, l'authentification est désactivée (avertissement au
-démarrage). Les sessions (cookie `HttpOnly`, `SameSite=Lax`, 12 h) sont gardées
-en mémoire : un redémarrage du serveur déconnecte tout le monde. Le cookie n'a
-pas l'attribut `Secure` : derrière un reverse proxy HTTPS, le servir en HTTPS
-uniquement.
-
-### Données initiales (`seed`)
-
-Le fichier `seed` est chargé au démarrage dans chaque application dont toutes
-les tables sont vides (il n'est donc appliqué qu'une fois). Les lignes sont
-insérées dans l'ordre, avec la même validation que les formulaires :
+### Tables and fields
 
 ```yaml
-org:                                  # application
-  site:                               # table
-    - { _id: lyon, name: Lyon, city: Lyon }
-  year:
-    - { _id: y2026, year: 2026 }
-  event:
-    - { _parent: lyon, year: y2026, title: Kickoff, starts_at: 2026-03-01 09:30 }
+person:
+  label: People                       # defaults to the table key
+  display: "{name}"                   # row label (default: first field)
+  parent: { table: person, label: Parent, children: Children }
+  fields:
+    name: { type: string, required: true, label: Name }
+    birth: date                       # short form `name: type`
 ```
 
-`_id` donne un nom à une ligne (unique dans l'application) ; `_parent` et les
-champs `relation` désignent une ligne par ce nom, qui doit être défini avant.
+| type | stored as | input / display |
+|---|---|---|
+| `string` | text | text |
+| `number` | numeric | number, right-aligned |
+| `date` | `YYYY-MM-DD` | date picker |
+| `datetime` | `YYYY-MM-DD HH:MM:SS` | date-time picker, shown without seconds |
+| `enum` (`select`, `category`) | the value | drop-down, colored badge |
+| `url` | text | clickable link (new tab); only `http(s)`, `https://` added if missing |
+| `relation` | id of a row of `table:` | drop-down, link to the row |
 
-Pour partir d'un CSV, `examples/csv2seed.py` produit ce format (en-têtes =
-champs, `--id-column` / `--parent-column` pour `_id` / `_parent`, `--rename`,
-`--skip`) :
+**Enums** take `values`, each `draft` or `{ value: draft, label: Draft, color: gray }`
+(same colors as apps; automatic when omitted).
 
-```bash
-python3 examples/csv2seed.py sites.csv --app org --table site --id-column code > seed.yaml
+**Parent / children.** `parent: site` makes each row belong to one row of
+`site` (a table can be its own parent: person › children). In the long form,
+`label` names the parent seen from a row and `children` names the rows under a
+parent; both default to the table labels.
+
+**Relations** are foreign keys to any table, as many as you like. `reverse`
+names the rows pointing to a record through the relation, shown on that record
+(default: "Events via year"):
+
+```yaml
+year: { type: relation, table: year, reverse: Events of the year }
 ```
 
-### Applications
+### Labels and formats
 
-Chaque application regroupe ses propres tables et vues : une relation, un
-parent ou une vue ne peut référencer que des tables de la même application.
-Dans SQLite, la table `site` de l'application `org` est stockée sous le nom
-`org_site` (un conflit de noms entre applications est signalé au démarrage).
-
-`color` choisit la couleur d'accent de l'application (onglet actif, sélection,
-liens, boutons, focus) : `blue`, `green`, `orange` (défaut), `purple`, `red`,
-`teal`, `pink`, `yellow`, `gray` — avec une teinte adaptée au mode sombre — ou
-un code `#rrggbb`. Chaque onglet d'application porte une pastille de sa couleur.
-
-La page « Overview » d'une application présente ses chiffres clés, ses vues
-(icône par type, ce qu'elles montrent) et ses tables (nombre de lignes, liens
-parent / enfants / relations, champs, `ƒ` pour les champs calculés). Une
-application et une vue acceptent une `description` affichée sur cette page.
-
-### Thèmes
-
-`theme:` (global, ou par application) choisit l'apparence :
-
-| thème | style |
-|---|---|
-| `default` | sobre, sans-serif, clair ou sombre selon le système |
-| `geek` | terminal : toujours sombre, monospace, coins carrés, accent néon, curseur clignotant |
-| `classy` | imprimé : serif, papier ivoire, petites capitales, bordeaux (marine et or en sombre) |
-| `soft` | doux : pastel, formes très arrondies, boutons en pilule |
-
-La `color` d'une application reste prioritaire sur l'accent du thème. Les styles
-sont dans `src/assets/` (`app.css`, `app.js`, `themes/*.css`) et intégrés au
-binaire à la compilation ; ils sont servis sous `/assets/` avec une version
-dans l'URL (cache longue durée). Un thème est un fichier CSS qui redéfinit les
-variables de `app.css` (couleurs, polices, arrondis, ombres) sous
-`[data-theme=nom]` ; pour en ajouter un, créer le fichier et l'ajouter à `CSS`
-(`src/web.rs`) et `THEMES` (`src/config.rs`).
-
-L'interface affiche les applications en onglets dans le bandeau du haut et,
-en dessous, les vues de l'application courante.
-
-Types de champs : `string`, `number`, `date` (`YYYY-MM-DD`), `datetime` (`YYYY-MM-DD HH:MM:SS`)
-`relation` (avec `table: <cible>`), `enum` (alias `select`, `category`) et `url`.
-
-Un champ `url` s'affiche comme un lien cliquable (ouvert dans un nouvel onglet,
-sans le `https://`, raccourci s'il est long). Seules les adresses `http` et
-`https` sont acceptées ; une adresse saisie sans schéma (`example.org/page`)
-reçoit `https://`.
-
-### Libellés et formats : `{lien.champ}`
-
-Dans `display` et dans les formats `compute`, un `{...}` peut désigner un champ
-de la ligne (`{title}`, `{id}`) ou d'une ligne liée : `{lien.champ}`, où le
-lien est `parent`, le nom de la table parente ou un champ `relation`, et le
-champ peut être `display` (le libellé de la ligne liée) :
+In `display` templates and `compute` formats, `{field}` and `{id}` refer to the
+row, and `{link.field}` to a linked row — the link being `parent`, the parent
+table's name, or a relation field; the field may be `display` (the linked row's
+label):
 
 ```yaml
 event:
-  parent: site
-  display: "{title} | {parent.display} | {year.display}"   # « Salon | Halle (Lyon) | 2026 »
-  fields:
-    where: { compute: "{title} @ {parent.city}" }
+  display: "{title} | {parent.display} | {year.display}"   # "Salon | Halle (Lyon) | 2026"
 ```
 
-`{year}` reste la valeur brute du champ (l'id de la ligne liée). Un libellé peut
-en utiliser un autre qui utilise son parent, etc. (dans une table récursive,
-`"{name} < {parent.display}"` remonte la lignée, sur une profondeur bornée).
-Sans `display`, le libellé est le premier champ — ou le libellé de la ligne liée
-si ce premier champ est une relation. Les libellés sont calculés en SQL ; une
-partie vide d'un `display` est laissée vide.
+`{year}` alone is the raw value (the linked id). Labels are computed in SQL and
+can chain (a recursive `"{name} < {parent.display}"` walks up the lineage, with
+a bounded depth). Empty parts of a `display` are left empty. Without
+`display`, the label is the first field, or the linked row's label when that
+field is a relation.
 
-### Champs calculés (`compute`)
+### Computed fields
 
-Un champ `string`, `url` ou `number` peut être calculé au lieu d'être saisi :
+Computed fields are not stored: they are SQL expressions, so they can be shown,
+sorted, filtered and grouped like any field, and are left out of forms.
 
 ```yaml
 fields:
   fullname: { type: string, compute: "{first_name} {last_name}" }
   map:      { type: url,    compute: "https://www.openstreetmap.org/search?query={name} {city}" }
   per_day:  { type: number, compute: "attendees / days", decimals: 0 }
+  city:     { lookup: parent.city }           # a field of the linked row
+  events:   { count: event }                  # number of linked rows
+  total:    { sum: event.attendees }          # sum of a number over them
 ```
 
-- `string` / `url` : chaîne de format avec des `{champ}` (ou `{id}`). Pour une
-  `url`, le format doit commencer par `http(s)://` et les valeurs (et espaces)
-  sont encodées pour l'URL.
-- `number` : un champ ou nombre, ou deux reliés par un opérateur (`+ - * /`) ;
-  les champs utilisés doivent être des `number`. La division est décimale,
-  `decimals` arrondit le résultat.
-- Si une valeur utilisée est vide (ou division par zéro), le résultat est vide.
-- La valeur n'est pas stockée : elle est calculée dans la requête SQL, ce qui
-  permet de trier, filtrer et grouper dessus. Un champ calculé n'apparaît pas dans les formulaires et ne se remplit pas
-  dans le `seed`.
+- **`compute`** — a format (`string`, `url`: `{...}` placeholders; for urls the
+  format must start with `http(s)://` and values are URL-encoded) or a formula
+  (`number`: a field or number, or two joined by `+ - * /`; division is
+  decimal; `decimals` rounds).
+- **`lookup: <link>.<field>`** — the link is `parent`, the parent table's name or
+  a relation field; the field takes the type of its target (badges, links…).
+- **`count: <table>`** — rows linked to this one, through `parent` or a relation
+  (`count: event.year` when several relations are possible).
+- **`sum: <table>.<field>`** — like `count`, summing a number field (`0` when
+  there are none; `sum: event.year.attendees` to name the relation).
+- Empty inputs (or `x / 0`) give an empty result.
+- Computed fields can use each other (a lookup of a lookup gives the
+  grandparent, a formula can use a lookup…). Cycles are refused at startup with
+  their path, and a chain holds at most **5** computed fields.
 
-### Lookups, comptages et sommes (`lookup`, `count`, `sum`)
+### Views
 
-```yaml
-event:
-  parent: site
-  fields:
-    year: { type: relation, table: year }
-    city:    { lookup: parent.city }      # champ de la ligne parente
-    budget:  { lookup: year.budget }      # champ de la ligne liée par `year`
-site:
-  fields:
-    events:  { count: event }             # nombre d'enfants (ou de lignes liées)
-    total:   { sum: event.attendees }     # somme d'un champ number sur ces lignes
-year:
-  fields:
-    events:  { count: event }             # ici via la relation `year` des events
-```
+| type | |
+|---|---|
+| `list` | a table of rows |
+| `split` | all rows of a `table` on the left, the selected record on the right (alias `details`) |
+| `columns` | Finder-like columns along a `path`; selecting a row shows its children next; the last column opens records |
+| `tree` | a nested tree along a `path` (recursion up to `max_depth`) |
 
-- `lookup: <lien>.<champ>` reprend un champ de la ligne liée par `parent`
-  (ou le nom de la table parente : `site.city`) ou par un champ `relation` ; il prend le type du champ visé (badge d'un enum,
-  lien d'une url…), `type` est donc inutile.
-- `count: <table>` compte les lignes liées, résolu comme une étape de `path`
-  (`count: event.year` s'il y a plusieurs relations).
-- `sum: <table>.<champ>` additionne un champ `number` (stocké) des lignes
-  liées, résolues comme pour `count` (`sum: event.year.attendees` pour
-  préciser la relation) ; 0 sans ligne liée, `decimals` arrondit.
-- Les champs calculés peuvent s'utiliser entre eux : `lookup` d'un champ
-  calculé (`lookup: parent.parent_name` où `parent_name` est lui-même un
-  lookup, soit le grand-parent), `sum` d'un `compute`, formule utilisant une
-  autre formule… Les boucles sont refusées au démarrage (avec le chemin, ex.
-  `event.a → site.b → event.a`) et une chaîne compte au plus 5 champs calculés.
-- Comme les champs calculés : non stockés, calculés en SQL (triables,
-  filtrables, groupables), absents des formulaires. Une formule ou un format
-  `compute` peut les utiliser (`compute: "attendees / capacity"` avec
-  `capacity: { lookup: parent.capacity }`).
+**Paths** (`columns`, `tree`): each step follows `parent` or a relation from the
+previous one — `event` (found automatically when there is a single link) or
+`event.year` (explicit). A recursive last table keeps going.
 
-### Champs à valeurs (`enum`)
+**Fields shown under items** (`columns`, `tree`, `split`): `fields: { site: [city] }`
+per table, or a list for `split`.
 
-Un champ `enum` prend une valeur parmi `values`. Chaque valeur s'écrit soit
-`draft`, soit `{ value: draft, label: Brouillon, color: gray }`. Les couleurs
-possibles sont `blue`, `green`, `orange`, `purple`, `red`, `teal`, `pink`,
-`yellow`, `gray` ou un code `#rrggbb` ; sans couleur, elles sont attribuées
-automatiquement. La saisie se fait par liste déroulante, la valeur est stockée
-en texte (`value`), validée, et affichée comme un badge coloré (`label`).
-
-### Noms des liens parent / enfants
-
-`parent` s'écrit `parent: site` ou, pour nommer le lien dans les deux sens :
+**Rows of `list` and `split` views:**
 
 ```yaml
-parent: { table: person, label: Parent, children: Enfants }
-```
-
-`label` nomme le parent vu depuis une ligne (champ de la fiche, colonne de
-table, formulaire) ; `children` nomme la liste des lignes sous un parent (table
-de la fiche, titre de colonne, arbre). Par défaut, ce sont les libellés des
-tables.
-
-### Relations
-
-Un champ `relation` est une clé étrangère vers une ligne d'une autre table (ou
-de la même). Il est stocké en `INTEGER REFERENCES cible(id) ON DELETE SET NULL`,
-saisi via une liste déroulante, et affiché comme un lien vers la ligne cible.
-Contrairement à `parent` (un seul par table, définit la hiérarchie), une table
-peut avoir autant de relations que voulu. `reverse` nomme la liste des lignes
-qui pointent vers une fiche via cette relation (par défaut « Events via year ») :
-
-```yaml
-year: { type: relation, table: year, reverse: Événements de l'année }
-```
-
-La fiche d'une ligne affiche toutes les lignes qui y sont liées : ses enfants
-(via `parent`) et les lignes des autres tables qui la référencent (via chaque
-champ relation), avec un formulaire de création pré-rempli.
-
-Chaque table reçoit une colonne `id` ; une table avec `parent` reçoit aussi
-`parent_id` (clé étrangère, `ON DELETE CASCADE`). Au démarrage, les tables et
-colonnes manquantes sont créées (rien n'est jamais supprimé).
-
-### Vues
-
-| type      | description |
-|-----------|-------------|
-| `list`    | tableau de toutes les lignes d'une table (`columns`, `sort`, `desc` optionnels) |
-| `columns` | colonnes de navigation (style Finder) le long de `path`. Si la dernière table est récursive, les colonnes continuent. |
-| `split`   | liste de toutes les lignes d'une `table` à gauche (`fields` optionnels sous chaque ligne, filtre, bouton Create) et fiche complète de la ligne sélectionnée à droite (alias : `details`) |
-| `tree`    | arbre imbriqué le long de `path`, avec récursion de la dernière table jusqu'à `max_depth` |
-
-### Filtrer, trier, grouper (`list` et `split`)
-
-```yaml
-events:
+active:
   type: list
   table: event
-  filter:                          # conditions combinées (ET)
-    status: { not: cancelled }     # valeur, [valeurs], null, ou { not: ... }
-    category: [fair, festival]
-  sort: starts_at                  # tri initial (desc: true pour décroissant)
+  columns: [display, status, parent, year]   # list: also `display` and `parent` keywords
+  filter:
+    status: { not: cancelled }               # value, [values], null, or { not: ... }
+    count(event): 0                          # number of linked rows
+  sort: starts_at
   desc: true
-  group: year                      # onglets par valeur du champ
+  group: year                                # tabs, or a drop-down beyond 7 values
 ```
 
-- `filter` restreint les lignes affichées (en SQL). Pour un champ `relation`,
-  la valeur est l'`id` de la ligne cible. `{ not: x }` garde aussi les lignes
-  sans valeur.
-- `count(<table>)` filtre sur le nombre de lignes liées, résolu comme une
-  étape de `path` (enfants via `parent`, ou relation ; `count(event.year)` si
-  plusieurs relations) : `count(person): 0` (personnes sans enfant),
-  `count(event): { not: 0 }` (sites qui ont au moins un événement).
-- `sort` / `desc` fixent l'ordre ; dans une table, un clic sur un en-tête
-  re-trie ensuite.
-- `group` ajoute une barre d'onglets « All » + une par valeur, avec le nombre
-  de lignes (badges colorés pour un `enum`, dans l'ordre de ses `values` ;
-  numérique ou alphabétique sinon ; « None » en dernier). Au-delà de 7
-  valeurs, les onglets deviennent une liste déroulante. Le groupe choisi est
-  dans l'URL (`?g=…`).
+- `filter` conditions are combined with AND; relation values are ids;
+  `{ not: x }` keeps empty values too.
+- `group` adds an "All" tab plus one per value, with counts (enum order and
+  badges, numbers in order, "None" last). The selected group is in the URL.
+- In a `list`, `columns` lists fields; the row label and the parent come first
+  unless the keywords `display` / `parent` place (or, if absent, hide) them.
 
-Pour `columns` et `tree`, `fields: { <table>: [champs…] }` choisit les champs
-affichés sous (ou à côté de) chaque ligne. Dans la vue colonnes, cliquer sur une ligne affiche ses enfants dans la colonne
-suivante ; dans la dernière colonne, cela ouvre directement sa fiche dans la
-modale. La flèche ↗ de chaque ligne (au survol) ouvre sa fiche, quelle que soit
-la colonne. Les colonnes affichent aussi le nombre d'éléments
-enfants de chaque ligne et un champ de filtre.
+Every table and column has a filter box; table headers sort on click.
 
-Chaque étape de `path` est liée à la précédente soit par `parent`, soit par
-un champ relation : `table` (lien détecté automatiquement s'il est unique)
-ou `table.champ` (relation explicite).
+### Records
 
-Chaque vue propose un bouton « Create » (couleur de l'application) qui ouvre le
-formulaire de création dans une fenêtre modale, le parent étant pré-rempli selon
-le contexte (sélection dans la colonne précédente) ou choisi dans une liste.
+Clicking a row, a link to a record or the ↗ of a column item opens the record
+in a **modal** (the URL keeps `?open=…`, so a reload reopens it; **Full page**
+leaves the modal). A record shows its fields, then one table per link: its
+children and the rows referencing it.
 
-Dans une vue `list`, `columns` liste les champs affichés ; la colonne du
-libellé (`display`) et celle du parent viennent alors en tête. Pour les placer
-ou les masquer, nommez-les dans la liste avec les mots-clés `display` et
-`parent` : seules les colonnes listées s'affichent, dans l'ordre (un vrai
-champ nommé `display` ou `parent` l'emporte sur le mot-clé).
+- **Create** — a form in a modal, with the parent prefilled from the context.
+- **Edit** — the same form, prefilled; rows of recursive tables cannot be moved
+  under themselves or a descendant.
+- **Delete** — confirms with the impact: children are deleted with the record
+  (recursively), rows referencing it only lose the link. One transaction.
+- **Link** attaches an existing row (relation, or child of a recursive table);
+  **×** unlinks it when the link is optional.
+
+Without JavaScript, record links lead to full pages.
+
+### Initial data
+
+The `seed` file is loaded at startup into every app whose tables are all empty,
+with the same validation as forms:
 
 ```yaml
-columns: [display, status, parent, year]   # libellé, statut, parent, année
-columns: [title, status]                    # libellé et parent en tête, puis title, status
+org:                                    # app
+  site:                                 # table, rows in order
+    - { _id: lyon, name: Halle, city: Lyon }
+  event:
+    - { _parent: lyon, title: Kickoff, year: y2026, starts_at: 2026-03-01 09:30 }
 ```
 
-Les tables (vues `list`, pages `/t/<table>` et enfants d'une fiche) sont
-affichées dans des cartes : colonnes triables d'un clic sur l'en-tête, filtre,
-ligne entière cliquable vers la fiche, bouton « Create »
-dans l'en-tête de la carte. La première colonne est le libellé de la ligne (`display`).
+`_id` names a row; `_parent` and relation fields refer to rows by name (defined
+earlier). `examples/csv2seed.py` converts a CSV file to this format:
 
-La fiche d'une ligne affiche ses champs en grille libellé / valeur, puis une
-table par lien entrant : les enfants (`parent`) et les lignes qui la
-référencent via un champ `relation`.
+```bash
+python3 examples/csv2seed.py sites.csv --app org --table site --id-column code > seed.yaml
+python3 examples/csv2seed.py years.csv --app org --table year --id-column year --keep-id | tail -n +2 >> seed.yaml
+```
 
-### Modifier, supprimer, lier
+(`--parent-column`, `--rename OLD=NEW`, `--skip COL`; delimiter and Excel BOM
+are handled.)
 
-Ces actions se font depuis la fiche d'une ligne (page, modale ou panneau d'une
-vue `split`) :
+### Themes
 
-- **Edit** ouvre le formulaire pré-rempli, parent compris (impossible de placer
-  une ligne d'une table récursive sous elle-même ou sous un descendant).
-- **Delete** demande confirmation en annonçant les conséquences : les enfants
-  (via `parent`, récursivement) sont supprimés avec la ligne ; les lignes qui
-  la référencent via une `relation` sont gardées, sans ce lien. Le tout dans
-  une transaction.
-- Dans les tables de la fiche, **Link** rattache une ligne existante (champ
-  `relation`, ou parent d'une table récursive) et **×** (au survol) défait le
-  lien quand il est facultatif : relation non obligatoire, ou parent d'une
-  table récursive (la ligne devient une racine). Un enfant d'une table non
-  récursive ne se délie pas : il se supprime ou change de parent via Edit.
+`theme:` (global, or per app):
 
-Dans les vues, la fiche s'ouvre dans une fenêtre modale (clic sur une ligne de
-table, un lien vers une ligne, un nœud d'arbre, la flèche ↗ ou la dernière
-colonne d'une vue colonnes). Les liens de la modale y restent ; l'URL de la page garde
-`?open=<fiche>`, si bien qu'un rechargement ou une création faite depuis la
-modale la rouvre. « Full page » ouvre la fiche en pleine page ; sans
-JavaScript, les liens mènent directement à la page de la fiche.
+| theme | look |
+|---|---|
+| `default` | clean sans-serif, light or dark following the system |
+| `geek` | a terminal: always dark, monospace, square corners, neon accent |
+| `classy` | print: serif, ivory paper, small capitals (navy and gold when dark) |
+| `soft` | pastel, very rounded, pill buttons |
 
-URL : `/a/<app>` (aperçu des vues et tables), `/a/<app>/v/<vue>`, et les pages
-génériques `/a/<app>/t/<table>` (toutes les lignes) et `/a/<app>/t/<table>/<id>`
-(fiche : fil d'ariane des parents, champs, enfants de chaque table fille et
-création d'enfants).
+An app's `color` wins over the theme's accent. A theme is a CSS file
+(`src/assets/themes/`) overriding the variables of `src/assets/app.css`
+(colors, fonts, radii, shadows) under `[data-theme=<name>]`; to add one, create
+the file and list it in `CSS` (`src/web.rs`) and `THEMES` (`src/config.rs`).
+
+### Users and access
+
+```yaml
+users:
+  admin: { password: "$argon2id$v=19$m=19456,t=2,p=1$…" }
+apps:
+  org: { users: [admin], … }
+```
+
+Passwords are salted **Argon2id** hashes (PHC strings) made with:
+
+```bash
+cargo run -- hash-password                    # asks twice, prints the hash
+echo 'secret' | firerow hash-password          # or from stdin
+```
+
+Users only see the apps they may use; others answer 403. Without `users`,
+authentication is disabled (with a warning). Sessions are kept in memory (a
+restart logs everyone out) in an `HttpOnly`, `SameSite=Lax` cookie; serve the
+app behind HTTPS in production.
+
+### Storage
+
+- Table `site` of app `org` is stored as `org_site`, with an `id`, a
+  `parent_id` when it has a parent, and one column per stored field (relations
+  are `REFERENCES`).
+- Missing tables and columns are created at startup; nothing is ever dropped.
+- URLs: `/a/<app>` (overview), `/a/<app>/v/<view>`, `/a/<app>/t/<table>`,
+  `/a/<app>/t/<table>/<id>`.
+
+### Development
+
+```bash
+cargo test          # schema, cascades, computed fields, labels…
+cargo run -- --help
+```
+
+| | |
+|---|---|
+| `src/config.rs` | YAML model, validation, path / link resolution |
+| `src/db.rs` | schema sync, SQL generation (computed fields, labels), inserts, deletes |
+| `src/web.rs` | routes and HTML (maud) |
+| `src/auth.rs`, `src/seed.rs` | passwords and sessions, initial data |
+| `src/assets/` | `app.css`, `app.js`, `themes/*.css`, `icon.svg` — compiled into the binary, served under `/assets/` with a content hash |
