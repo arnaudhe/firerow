@@ -35,7 +35,7 @@ cargo run -- examples/demo.yaml
 ```
 
 Open <http://127.0.0.1:8080> and log in as `admin` / `admin` (both apps) or
-`user` / `user` (Organisation only). The demo fills itself on the first run
+`user` / `user` (Organisation, read-only). The demo fills itself on the first run
 from `examples/demo.seed.yaml`; delete `examples/demo.db` to start over.
 
 ## Screenshots
