@@ -1522,6 +1522,14 @@ apps:
         assert_eq!(names("{ gt: [{ sum: issue.assignee.points }, 7] }"), ["Ann", "Bob"]);
         assert_eq!(names("{ open: 1 }"), ["Bob"]);
 
+        // Empty values (as documented): a comparison with an empty side is
+        // false, its `not` is true; texts skip empty parts.
+        db::insert(&conn, a, "issue", None, &form(&[("key", "A-5")])).unwrap();
+        assert!(!keys("{ ne: [$status, done] }").contains(&"A-5".to_string()));
+        assert!(keys("{ not: { lt: [$due, $today] } }").contains(&"A-5".to_string()));
+        assert!(keys("{ status: { not: done } }").contains(&"A-5".to_string()));
+        assert_eq!(rows(&conn, &cfg, "issue", Some("{ key: A-5 }"))[0]["label"], "A-5 ");
+
         // $me: the row whose login is the connection's user.
         db::set_user(&conn, Some("bob")).unwrap();
         assert_eq!(keys("{ eq: [$assignee, $me] }"), ["A-3", "A-4"]);

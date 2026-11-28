@@ -151,7 +151,7 @@ year: { type: relation, table: year, reverse: Events of the year }
 **Defaults.** `default` gives a new row its first value: the create form
 starts with it (the user can change it), and a row created through the API or
 the seed without that field gets it. A field submitted empty stays empty. The
-value is a literal or an [expression](#expressions) that reads no field (the
+value is a literal or an [expression](docs/expressions.md#defaults) that reads no field (the
 row does not exist yet), computed when the form opens or the row is created:
 
 ```yaml
@@ -166,84 +166,49 @@ startup like a submitted value.
 
 ### Expressions
 
-Computed fields, labels and view filters are **expressions**, written in YAML
-and checked when the config is loaded (a mistake stops the startup with the
-exact place). They become SQL, so computed values can be sorted, filtered and
-grouped like stored ones.
+Computed fields, labels, view filters and defaults are **expressions**,
+written in YAML, type-checked when the config is loaded and computed in SQL
+(so computed values sort, filter and group like stored ones). A node is a
+mapping with one keyword; `$` marks references, everything else is literal:
 
-**References.** A string starting with `$` is read when the expression is
-computed; everything else is literal (`done`, `7`, `2026-12-01`; `$$` for a
-real `$`):
+```yaml
+late:   { compute: { and: [{ lt: [$due, $today] }, { ne: [$status, done] }] } }
+health: { compute: { if: [$late, late, { if: [{ le: [$due, { add: [$today, 7] }] }, soon, ok] }] } }
+done:   { compute: { sum: { of: issue.assignee, value: $points, where: { eq: [$status, done] } } } }
+```
 
 | | |
 |---|---|
-| `$field` | a field of the row (stored or computed) |
-| `$id`, `$display` | the row's id, its label |
-| `$parent.name`, `$project.key` | a field of a linked row, through the parent (`parent` or the parent table's name) or a relation field; chains up to 5 links (`$parent.parent.name`) |
-| `$parent`, `$project` | the linked row itself: its id in a comparison, its label in a text |
-| `$today`, `$now` | the current date, date and time |
-| `$me` | the row of the logged-in user (`me:` on the app) |
+| references | `$field`, `$id`, `$display`, `$parent.name`, `$project.key` (up to 5 links), `$today`, `$now`, `$me` |
+| numbers | `add` `sub` `mul` `div` `mod` `round` |
+| dates | `add` / `sub` with days, `sub` of two dates, `year` `month` `day` |
+| comparisons | `eq` `ne` `lt` `le` `gt` `ge` `in` `empty` |
+| logic | `and` `or` `not` `if` `coalesce` |
+| text | `concat` `format` |
+| linked rows | `count` `sum` `mean` `min` `max` (with `of`, `value`, `where`) |
 
-Computed fields, labels and filters may use all of them; a field's `default`
-only the last three.
-
-**Keywords.** A node is a mapping with a single key; its arguments are a list
-(or a single value):
-
-| | keywords | example |
-|---|---|---|
-| numbers | `add` `sub` `mul` `div` `mod` `round` | `{ div: [$attendees, $days] }`, `{ round: [$x, 2] }` |
-| comparisons | `eq` `ne` `lt` `le` `gt` `ge`, `in`, `empty` | `{ lt: [$due, $today] }`, `{ in: [$status, [todo, doing]] }`, `{ empty: $owner }` |
-| logic | `and` `or` `not`, `if`, `coalesce` | `{ if: [$late, late, ok] }`, `{ coalesce: [$days, 1] }` (first non-empty) |
-| dates | `year` `month` `day` (numbers) | `{ year: $birth }`, `{ eq: [{ month: $due }, { month: $today }] }` |
-| text | `concat`, `format` | `{ concat: [$key, "-", $number] }`, `{ format: "{first} {last}" }` |
-| linked rows | `count` `sum` `mean` `min` `max` | `{ count: event }`, `{ sum: event.attendees }`, `{ sum: { of: issue.assignee, value: $points, where: { eq: [$status, done] } } }` |
-
-In `of`, the linked table is written like a view path step (`issue.assignee`
-when several relations lead here); in `value` and `where`, `$` refers to the
-linked row.
-
-**Types** are checked: fields are never converted, and literals take the type
-of what they are compared or combined with (`{ eq: [$status, dnoe] }` is refused
-when `dnoe` is not a value of `status`; `2026-12-01` against a date is a date).
-
-- A condition (`bool`) compares with `true` / `false` (or `yes` / `no`, in any
-  case): `filter: { late: true }`, or simply `filter: $late`.
-- Dates: `add: [$due, 7]` and `sub: [$due, 7]` give dates, `sub: [$end, $start]`
-  a number of days (same for datetimes); `year`, `month` and `day` give numbers.
-- `concat` and `format` turn anything into text (a link shows the linked row's
-  label); empty parts are left empty.
-- An empty value propagates (`$a / $b` is empty when `$b` is empty or 0); in a
-  condition it counts as false. Over no rows, `count` and `sum` give 0, `mean`,
-  `min` and `max` are empty.
-
-Field names `parent`, `display`, `today`, `now` and `me` are reserved (`$`
-would be ambiguous), as are `id` and `parent_id`.
+**[The expression reference](docs/expressions.md)** explains the engine,
+the types, empty values and each keyword, with examples.
 
 ### Computed fields
 
-Computed fields are not stored and are left out of forms; their type comes from
-the expression (`type:` may confirm it, `type: url` makes a text a link).
+Computed fields are not stored and are left out of forms; their type comes
+from the expression (a condition makes a `bool` field, shown Yes / No;
+`type: url` makes a text a link; `decimals` rounds a number).
 
 ```yaml
 fields:
   fullname: { compute: "{first_name} {last_name}" }                      # a template
   map:      { type: url, compute: "https://www.openstreetmap.org/search?query={name} {city}" }
   per_day:  { compute: { div: [$attendees, $days] }, decimals: 0 }
-  late:     { compute: { and: [{ lt: [$due, $today] }, { ne: [$status, done] }] } }   # a condition: Yes / No
-  health:   { compute: { if: [$late, late, { if: [{ le: [$due, { add: [$today, 7] }] }, soon, ok] }] } }
-  city:     { lookup: parent.city }           # short for compute: $parent.city
-  events:   { count: event }                  # short for compute: { count: event }
-  total:    { sum: event.attendees }          # short for compute: { sum: event.attendees }
+  late:     { compute: { lt: [$due, $today] } }   # Yes / No
+  city:     { lookup: parent.city }              # short for compute: $parent.city
+  events:   { count: event }                     # short for compute: { count: event }
+  total:    { sum: event.attendees }             # short for compute: { sum: event.attendees }
 ```
 
-- A text `compute` is a template (`{...}` like `format`; in a `type: url`, the
-  values are URL-encoded); with `type: number`, a one-operator formula
-  (`"attendees / days"`) is accepted too.
-- A computed field takes the type of its expression: a lookup of an enum shows
-  badges, of a URL a link; `decimals` rounds a number.
-- Computed fields can use each other. Cycles are refused at startup with their
-  path, and a chain holds at most **5** computed fields.
+Computed fields can use each other; cycles are refused at startup with their
+path, and a chain holds at most **5** computed fields.
 
 ### Labels
 
@@ -316,6 +281,7 @@ active:
 
   A single key that is a keyword (and not a field of the table) is read as an
   expression: `{ year: 2026 }` filters on a field `year` when there is one.
+  Details in [Filters](docs/expressions.md#filters).
 - `group` adds an "All" tab plus one per value, with counts (enum order and
   badges, numbers in order, "None" last). The selected group is in the URL.
 - In a `list`, `columns` lists fields; the row label and the parent come first
@@ -492,7 +458,7 @@ cargo run -- --help
 | | |
 |---|---|
 | `src/config.rs` | YAML model; loading in steps: structure, expressions (parsed, then type-checked), validation; paths and links |
-| `src/expr.rs` | expressions: parsing from YAML, type checking, translation to SQL (one table alias per nesting level) |
+| `src/expr.rs` | expressions: parsing from YAML, type checking, translation to SQL (one table alias per nesting level); see [docs/expressions.md](docs/expressions.md) |
 | `src/db.rs` | schema sync, reads (with labels and computed fields from `expr.rs`), writes, cascading deletes |
 | `src/auth.rs`, `src/seed.rs` | password hashes and sessions; initial data |
 | `src/web/mod.rs` | state, routes, access and origin checks, errors, layout |
