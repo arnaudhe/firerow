@@ -1,0 +1,179 @@
+function initColumns(root) {
+root.querySelectorAll('.col').forEach(col => {
+  const filter = col.querySelector('input.filter');
+  if (filter) filter.addEventListener('input', () => {
+    const q = filter.value.trim().toLowerCase();
+    col.querySelectorAll('li.item').forEach(li => { li.hidden = q !== '' && !li.textContent.toLowerCase().includes(q); });
+  });
+});
+}
+
+function initTables(root) {
+root.querySelectorAll('.tcard').forEach(card => {
+  const tbody = card.querySelector('tbody');
+  if (!tbody) return;
+  const rows = () => [...tbody.querySelectorAll('tr[data-href]')];
+  card.querySelectorAll('th[data-col]').forEach(th => th.addEventListener('click', () => {
+    const idx = [...th.parentNode.children].indexOf(th);
+    const dir = th.getAttribute('aria-sort') === 'ascending' ? -1 : 1;
+    card.querySelectorAll('th').forEach(h => h.removeAttribute('aria-sort'));
+    th.setAttribute('aria-sort', dir === 1 ? 'ascending' : 'descending');
+    const key = tr => (tr.children[idx] ? tr.children[idx].textContent : '').trim();
+    rows().sort((a, b) => {
+      const x = key(a), y = key(b);
+      if (!x || !y) return x ? -1 : (y ? 1 : 0); // empty cells last
+      const nx = Number(x), ny = Number(y);
+      const c = !isNaN(nx) && !isNaN(ny) ? nx - ny : x.localeCompare(y, undefined, { numeric: true });
+      return c * dir;
+    }).forEach(tr => tbody.appendChild(tr));
+  }));
+  const filter = card.querySelector('input.tfilter');
+  if (filter) filter.addEventListener('input', () => {
+    const q = filter.value.trim().toLowerCase();
+    rows().forEach(tr => { tr.hidden = q !== '' && !tr.textContent.toLowerCase().includes(q); });
+  });
+});
+}
+
+initColumns(document);
+initTables(document);
+
+// Record details open in a modal; the URL keeps `?open=<record>` so that a
+// reload, or a form submitted from the modal, shows it again.
+const RECORD = /^\/a\/[^/]+\/t\/[^/]+\/\d+$/;
+const dlg = document.getElementById('record-modal');
+if (dlg) {
+  // Links that open the modal get the class `rec` (CSS shows a ↗ on hover),
+  // also in content added later (modal body, split pane).
+  const markRecordLinks = root => {
+    const links = root.matches && root.matches('a[href]') ? [root] : [];
+    root.querySelectorAll && links.push(...root.querySelectorAll('a[href]'));
+    links.forEach(a => {
+      if (a.matches('.card-item, .open, [data-full]')) return; // items and buttons have their own icon
+      const u = new URL(a.href, location.href);
+      if (u.origin === location.origin && RECORD.test(u.pathname)) a.classList.add('rec');
+    });
+  };
+  markRecordLinks(document);
+  new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(n => { if (n.nodeType === 1) markRecordLinks(n); })))
+    .observe(document.body, { childList: true, subtree: true });
+  const body = dlg.querySelector('.modal-body');
+  const full = dlg.querySelector('.modal-full');
+  const setOpen = path => {
+    const u = new URL(location.href);
+    u.searchParams.delete('error');
+    if (path) u.searchParams.set('open', path); else u.searchParams.delete('open');
+    history.replaceState(null, '', u);
+  };
+  const pageUrl = () => {
+    const u = new URL(location.href);
+    u.searchParams.delete('open');
+    u.searchParams.delete('error');
+    return u.pathname + u.search;
+  };
+  const openRecord = async (path, error) => {
+    const q = new URLSearchParams({ partial: '1', back: pageUrl() });
+    if (error) q.set('error', error);
+    let res;
+    try { res = await fetch(path + '?' + q); } catch (e) { location.href = path; return; }
+    if (!res.ok || res.redirected) { location.href = path; return; }
+    body.innerHTML = await res.text();
+    initColumns(body);
+    initTables(body);
+    full.href = path;
+    if (!dlg.open) dlg.showModal();
+    body.scrollTop = 0;
+    setOpen(path);
+  };
+  dlg.addEventListener('close', () => { setOpen(null); body.innerHTML = ''; });
+  dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
+  dlg.querySelector('.modal-close').addEventListener('click', () => dlg.close());
+  document.addEventListener('click', e => {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const a = e.target.closest('a[href]');
+    if (a) {
+      if (a.hasAttribute('data-full')) return;
+      const u = new URL(a.href, location.href);
+      if (u.origin === location.origin && RECORD.test(u.pathname)) {
+        e.preventDefault();
+        openRecord(u.pathname);
+      }
+      return;
+    }
+    if (e.target.closest('button, input, select, label, summary, form')) return;
+    const tr = e.target.closest('tr[data-href]');
+    if (tr) openRecord(tr.dataset.href);
+  });
+  const p = new URLSearchParams(location.search);
+  const o = p.get('open');
+  if (o && RECORD.test(o)) openRecord(o, p.get('error'));
+} else {
+  document.addEventListener('click', e => {
+    if (e.target.closest('a, button, input, select, label, summary, form')) return;
+    const tr = e.target.closest('tr[data-href]');
+    if (tr) location.href = tr.dataset.href;
+  });
+}
+
+// Create forms open in a <dialog> through invoker commands
+// (`commandfor` / `command`); fallback for browsers without them.
+if (!('command' in HTMLButtonElement.prototype)) {
+  document.addEventListener('click', e => {
+    const b = e.target.closest('button[commandfor]');
+    if (!b) return;
+    const d = document.getElementById(b.getAttribute('commandfor'));
+    if (!d) return;
+    const c = b.getAttribute('command');
+    if (c === 'show-modal' && !d.open) d.showModal();
+    else if (c === 'close') d.close();
+  });
+}
+
+// Split views: selecting a row loads the right pane only, so the list keeps
+// its scroll position and filter; the URL follows (back / forward work).
+// After a real reload (a form submitted from the pane), the list scroll is
+// restored and the selected row brought into view.
+const split = document.querySelector('.split-view');
+if (split) {
+  const listBox = () => split.querySelector('.split-list ul.items');
+  const key = 'firerow:split-scroll:' + location.pathname;
+  const list = listBox();
+  if (list) {
+    try { const y = sessionStorage.getItem(key); if (y !== null) list.scrollTop = +y; } catch (e) {}
+    const sel = list.querySelector('li.item.sel');
+    if (sel) {
+      const r = sel.getBoundingClientRect(), lr = list.getBoundingClientRect();
+      if (r.top < lr.top || r.bottom > lr.bottom) sel.scrollIntoView({ block: 'nearest' });
+    }
+    window.addEventListener('pagehide', () => {
+      try { sessionStorage.setItem(key, String(listBox().scrollTop)); } catch (e) {}
+    });
+  }
+  const load = async (href, push) => {
+    let doc;
+    try {
+      const res = await fetch(href);
+      if (!res.ok || res.redirected) throw new Error('reload');
+      doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+    } catch (e) { location.href = href; return; }
+    const pane = doc.querySelector('.split-pane');
+    if (!pane) { location.href = href; return; }
+    const current = split.querySelector('.split-pane');
+    current.replaceWith(document.adoptNode(pane));
+    const id = new URL(href, location.href).searchParams.get('sel');
+    split.querySelectorAll('.split-list li.item').forEach(li => li.classList.toggle('sel', li.dataset.id === id));
+    initTables(pane);
+    initColumns(pane);
+    if (push) history.pushState({ split: true }, '', href);
+    // On narrow screens the pane is below the list: show it.
+    if (window.matchMedia('(max-width: 760px)').matches) pane.scrollIntoView({ block: 'start' });
+  };
+  split.querySelector('.split-list').addEventListener('click', e => {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const a = e.target.closest('a.card-item');
+    if (!a) return;
+    e.preventDefault();
+    load(a.href, true);
+  });
+  window.addEventListener('popstate', () => load(location.href, false));
+}

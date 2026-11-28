@@ -1,0 +1,21 @@
+/* Theme "soft": friendly and rounded. Pastel background, very round shapes,
+   pill buttons, gentle shadows. */
+:root[data-theme=soft] {
+  --font:"Nunito", ui-rounded, "SF Pro Rounded", "Segoe UI", system-ui, sans-serif; --font-head:var(--font); --font-size:15px;
+  --radius-sm:10px; --radius:14px; --radius-lg:20px; --radius-pill:999px;
+  --shadow-sm:0 2px 6px rgba(80,60,140,.06); --shadow:0 4px 18px rgba(80,60,140,.08);
+  --shadow-hover:0 10px 28px rgba(80,60,140,.14); --shadow-lg:0 30px 70px rgba(60,40,120,.25);
+  --bg:#f4f1fb; --fg:#2d2a3e; --muted:#7c7896; --line:#e4def5; --card:#ffffff;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme=soft] { --bg:#1b1928; --fg:#ece9f7; --muted:#a5a0c0; --line:#2f2b45; --card:#24213a; }
+}
+:root[data-theme=soft]:not([data-accent]):not([style]) { --accent:var(--a-purple); }
+[data-theme=soft] h1, [data-theme=soft] h2 { font-weight:800; }
+[data-theme=soft] header { border-bottom:0; box-shadow:var(--shadow-sm); }
+[data-theme=soft] nav.views { border-bottom:0; }
+[data-theme=soft] button, [data-theme=soft] .tool-btn, [data-theme=soft] button.create-btn { border-radius:999px; }
+[data-theme=soft] input, [data-theme=soft] select { border-radius:12px; }
+[data-theme=soft] li.item { border-left:0; }
+[data-theme=soft] li.item.sel { box-shadow:inset 0 0 0 2px var(--accent); }
+[data-theme=soft] .tcard, [data-theme=soft] .col, [data-theme=soft] a.ov-view, [data-theme=soft] a.ov-table { border-color:transparent; }

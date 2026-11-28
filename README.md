@@ -150,6 +150,25 @@ La page « Overview » d'une application présente ses chiffres clés, ses vues
 parent / enfants / relations, champs, `ƒ` pour les champs calculés). Une
 application et une vue acceptent une `description` affichée sur cette page.
 
+### Thèmes
+
+`theme:` (global, ou par application) choisit l'apparence :
+
+| thème | style |
+|---|---|
+| `default` | sobre, sans-serif, clair ou sombre selon le système |
+| `geek` | terminal : toujours sombre, monospace, coins carrés, accent néon, curseur clignotant |
+| `classy` | imprimé : serif, papier ivoire, petites capitales, bordeaux (marine et or en sombre) |
+| `soft` | doux : pastel, formes très arrondies, boutons en pilule |
+
+La `color` d'une application reste prioritaire sur l'accent du thème. Les styles
+sont dans `src/assets/` (`app.css`, `app.js`, `themes/*.css`) et intégrés au
+binaire à la compilation ; ils sont servis sous `/assets/` avec une version
+dans l'URL (cache longue durée). Un thème est un fichier CSS qui redéfinit les
+variables de `app.css` (couleurs, polices, arrondis, ombres) sous
+`[data-theme=nom]` ; pour en ajouter un, créer le fichier et l'ajouter à `CSS`
+(`src/web.rs`) et `THEMES` (`src/config.rs`).
+
 L'interface affiche les applications en onglets dans le bandeau du haut et,
 en dessous, les vues de l'application courante.
 

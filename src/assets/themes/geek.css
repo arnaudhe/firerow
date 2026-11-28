@@ -1,0 +1,32 @@
+/* Theme "geek": a terminal. Dark whatever the system setting, monospace,
+   square corners, neon accent, faint scanlines. */
+:root[data-theme=geek] {
+  --font:"JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-head:var(--font); --font-size:14px;
+  --radius-sm:0; --radius:2px; --radius-lg:2px; --radius-pill:2px;
+  --shadow-sm:none; --shadow:none; --shadow-hover:0 0 0 1px var(--accent), 0 0 18px color-mix(in srgb, var(--accent) 25%, transparent);
+  --shadow-lg:0 0 0 1px var(--accent), 0 0 40px color-mix(in srgb, var(--accent) 20%, transparent);
+  --bg:#0a0e0b; --fg:#cfeedd; --muted:#6c8f78; --line:#1d3024; --card:#0e1611; --err:#ff5f57;
+  --a-blue:#4dc3ff; --a-green:#39ff88; --a-orange:#ffb000; --a-purple:#c792ea; --a-red:#ff5f57;
+  --a-teal:#2de2d0; --a-pink:#ff79c6; --a-yellow:#f1fa8c; --a-gray:#9fb3a5;
+  --c-blue:#4dc3ff; --c-green:#39ff88; --c-orange:#ffb000; --c-purple:#c792ea; --c-red:#ff5f57;
+  --c-teal:#2de2d0; --c-pink:#ff79c6; --c-yellow:#f1fa8c; --c-gray:#9fb3a5;
+  --on-accent:#04110a; --accent-bg:color-mix(in srgb, var(--accent) 12%, var(--card));
+  color-scheme:dark;
+}
+:root[data-theme=geek]:not([data-accent]):not([style]) { --accent:var(--a-green); }
+[data-theme=geek] body {
+  background-image:repeating-linear-gradient(0deg, rgba(255,255,255,.018) 0 1px, transparent 1px 3px);
+}
+[data-theme=geek] h1::before { content:"> "; color:var(--accent); }
+[data-theme=geek] h1::after { content:"_"; color:var(--accent); animation:geek-blink 1.1s steps(1) infinite; }
+@keyframes geek-blink { 50% { opacity:0; } }
+@media (prefers-reduced-motion: reduce) { [data-theme=geek] h1::after { animation:none; } }
+[data-theme=geek] a:hover { text-decoration:underline dotted; }
+[data-theme=geek] .badge { background:transparent; border-style:dashed; }
+[data-theme=geek] .pill { background:transparent; }
+[data-theme=geek] nav.views a.active { background:transparent; outline:1px solid var(--accent); }
+[data-theme=geek] nav.views a.active::before { content:"["; } [data-theme=geek] nav.views a.active::after { content:"]"; }
+[data-theme=geek] li.item.sel { background:transparent; outline:1px solid var(--accent); outline-offset:-1px; }
+[data-theme=geek] input, [data-theme=geek] select { background:#07100a; }
+[data-theme=geek] button.create-btn, [data-theme=geek] .fm-foot button[type=submit] { text-transform:uppercase; letter-spacing:.05em; }

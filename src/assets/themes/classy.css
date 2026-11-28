@@ -1,0 +1,38 @@
+/* Theme "classy": an elegant print look. Serif type, ivory paper, burgundy
+   accent, small capitals, fine rules; navy and gold in dark mode. */
+:root[data-theme=classy] {
+  --font:"Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  --font-head:"Didot", "Bodoni MT", "Iowan Old Style", Palatino, Georgia, serif; --font-size:16px;
+  --radius-sm:2px; --radius:3px; --radius-lg:4px; --radius-pill:3px;
+  --shadow-sm:none; --shadow:0 1px 0 rgba(60,40,20,.06); --shadow-hover:0 10px 30px rgba(60,40,20,.10);
+  --shadow-lg:0 30px 80px rgba(40,25,10,.30);
+  --bg:#f6f1e7; --fg:#2b2420; --muted:#7d6f62; --line:#e2d7c3; --card:#fffdf7; --err:#9b2226;
+  --a-blue:#1d3557; --a-green:#2d5a3d; --a-orange:#9c4a1a; --a-purple:#4b2a5e; --a-red:#8a1c2b;
+  --a-teal:#1f5c5a; --a-pink:#8c2f55; --a-yellow:#8a6a12; --a-gray:#5b534b;
+  --on-accent:#fffdf7;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme=classy] {
+    --bg:#121826; --fg:#ece6d8; --muted:#a39b8a; --line:#2a3245; --card:#182033; --err:#e07a7a;
+    --a-blue:#9fb7e0; --a-green:#9cc7a4; --a-orange:#e3a36f; --a-purple:#c5a3d9; --a-red:#e08a94;
+    --a-teal:#8fcfca; --a-pink:#e3a1bd; --a-yellow:#d9b75c; --a-gray:#b8b0a3;
+    --on-accent:#121826;
+  }
+  :root[data-theme=classy]:not([data-accent]):not([style]) { --accent:var(--a-yellow); }
+}
+:root[data-theme=classy]:not([data-accent]):not([style]) { --accent:var(--a-red); }
+[data-theme=classy] h1 { font-weight:400; letter-spacing:.01em; }
+[data-theme=classy] .ov-hero h1 { font-size:2.4rem; }
+[data-theme=classy] .col-title, [data-theme=classy] table.grid th, [data-theme=classy] dl.record dt,
+[data-theme=classy] .ov-eyebrow, [data-theme=classy] h2.ov-h, [data-theme=classy] .fm-eyebrow,
+[data-theme=classy] .ov-stat span, [data-theme=classy] .impact-title {
+  /* lowercase first, so that every letter is a small capital (labels mix cases) */
+  text-transform:lowercase; font-variant:small-caps; letter-spacing:.08em; font-size:.95rem; font-weight:600;
+}
+[data-theme=classy] header { border-bottom:1px solid var(--fg); }
+[data-theme=classy] header .brand { font-family:var(--font-head); font-size:1.15rem; font-weight:400; letter-spacing:.06em; }
+[data-theme=classy] nav.views a.active { background:transparent; border-bottom:1px solid var(--accent); border-radius:0; }
+[data-theme=classy] .badge { font-style:italic; font-weight:500; }
+[data-theme=classy] dl.record > div { border-left:1px solid var(--accent); }
+[data-theme=classy] a.ov-app, [data-theme=classy] a.ov-view, [data-theme=classy] a.ov-table,
+[data-theme=classy] .tcard, [data-theme=classy] .col { border-color:var(--line); }

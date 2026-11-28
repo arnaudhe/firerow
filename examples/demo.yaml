@@ -1,5 +1,6 @@
 # Firerow demo configuration.
 title: Demo
+theme: default             # default, geek, classy or soft (apps can override it)
 database: demo.db          # relative to this file
 seed: demo.seed.yaml       # initial data, loaded into apps whose tables are empty
 server:
@@ -160,6 +161,7 @@ apps:
 
   family:
     title: Family
+    theme: classy               # this app's look
     description: A family tree over four generations.
     color: green
     users: [admin]

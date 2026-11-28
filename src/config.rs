@@ -15,6 +15,8 @@ pub struct Config {
     pub database: String,
     /// YAML file of initial data, loaded into the apps whose tables are empty.
     pub seed: Option<String>,
+    /// Look of the pages: `default`, `geek`, `classy` or `soft` (apps may override it).
+    pub theme: Option<String>,
     #[serde(default)]
     pub server: ServerConfig,
     /// Accounts allowed to log in. When empty, authentication is disabled.
@@ -44,8 +46,10 @@ pub struct App {
     pub title: Option<String>,
     /// Short text shown on the overview page.
     pub description: Option<String>,
-    /// Accent color of the app: a palette name or `#hex` (default: orange).
+    /// Accent color of the app: a palette name or `#hex` (default: the theme's).
     pub color: Option<String>,
+    /// Theme of the app's pages (default: the global `theme`).
+    pub theme: Option<String>,
     /// Users allowed to use this app (all logged-in users when omitted).
     pub users: Option<Vec<String>>,
     pub tables: IndexMap<String, Table>,
@@ -548,6 +552,16 @@ fn default_depth() -> usize {
     10
 }
 
+/// Available themes (`src/assets/themes/<name>.css`, `default` = base styles only).
+pub const THEMES: &[&str] = &["default", "geek", "classy", "soft"];
+
+fn check_theme(t: &Option<String>) -> Result<()> {
+    match t {
+        Some(t) if !THEMES.contains(&t.as_str()) => bail!("unknown theme '{t}' (one of {})", THEMES.join(", ")),
+        _ => Ok(()),
+    }
+}
+
 /// Maximum chain of computed fields (compute, lookup, count, sum) using each other.
 pub const MAX_DEPTH: usize = 5;
 
@@ -596,6 +610,10 @@ impl Config {
         let cfg = self;
         if cfg.apps.is_empty() {
             bail!("no apps defined");
+        }
+        check_theme(&cfg.theme)?;
+        for (name, app) in &cfg.apps {
+            check_theme(&app.theme).with_context(|| format!("app '{name}'"))?;
         }
         for (name, user) in &cfg.users {
             if name.is_empty() || name.contains(char::is_whitespace) {
