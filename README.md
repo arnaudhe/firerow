@@ -25,7 +25,8 @@ single Rust binary — styles, scripts and icon included.
 - **Records**: details in a modal, create / edit / delete (with a cascade
   preview), link / unlink related rows.
 - **Several apps** in one instance, each with its own tables, views, users,
-  color and theme. Four themes: `default`, `geek`, `classy`, `soft`.
+  color and theme. Six themes: `default`, `geek`, `classy`, `soft`,
+  `retro`, `flat`.
 - **Users** with salted Argon2id password hashes and per-app read or write access.
 - **JSON API** for every table, with bearer tokens.
 
@@ -46,6 +47,7 @@ from `examples/demo.seed.yaml`; delete `examples/demo.db` to start over.
 | ![Table grouped by status](docs/screenshots/table.png) **Tables** — sortable, filterable, grouped in tabs | ![Record modal](docs/screenshots/modal.png) **Record details** in a modal, with edit and delete |
 | ![Split view, classy theme](docs/screenshots/split-classy.png) **Split view** — list & details (theme `classy`) | ![Columns, geek theme](docs/screenshots/columns-geek.png) **Columns** in the `geek` theme |
 | ![App overview](docs/screenshots/overview.png) **Overview** of an app: views and tables | ![Delete confirmation](docs/screenshots/delete.png) **Delete** shows what goes with the record |
+| ![Board, retro theme](docs/screenshots/board-retro.png) **Board** (kanban) in the `retro` theme | ![Split view, flat theme](docs/screenshots/split-flat.png) **Split view** in the `flat` theme |
 
 ## A first configuration
 
@@ -305,11 +307,14 @@ python3 scripts/seed/dir2seed.py venues --app org --level site:name --level year
 | `geek` | a terminal: always dark, monospace, square corners, neon accent |
 | `classy` | print: serif, ivory paper, small capitals (navy and gold when dark) |
 | `soft` | pastel, very rounded, pill buttons |
+| `retro` | neobrutalism: thick ink borders, hard offset shadows, loud flat colors, heavy type |
+| `flat` | flat design: no shadows or borders, solid color blocks, midnight-blue header |
 
 An app's `color` wins over the theme's accent. A theme is a CSS file
 (`src/assets/themes/`) overriding the variables of `src/assets/app.css`
-(colors, fonts, radii, shadows) under `[data-theme=<name>]`; to add one, create
-the file and list it in `CSS` (`src/web.rs`) and `THEMES` (`src/config.rs`).
+(colors, fonts, radii, shadows; `--accent-text` is the accent used as text,
+to darken in themes with light accents) under `[data-theme=<name>]`; to add one, create
+the file and list it in `CSS` (`src/web/assets.rs`) and `THEMES` (`src/config.rs`).
 
 ### Users and access
 

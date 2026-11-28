@@ -15,7 +15,7 @@ pub struct Config {
     pub database: String,
     /// YAML file of initial data, loaded into the apps whose tables are empty.
     pub seed: Option<String>,
-    /// Look of the pages: `default`, `geek`, `classy` or `soft` (apps may override it).
+    /// Look of the pages: `default`, `geek`, `classy`, `soft`, `retro` or `flat` (apps may override it).
     pub theme: Option<String>,
     #[serde(default)]
     pub server: ServerConfig,
@@ -588,7 +588,7 @@ impl AppUsers {
 }
 
 /// Available themes (`src/assets/themes/<name>.css`, `default` = base styles only).
-pub const THEMES: &[&str] = &["default", "geek", "classy", "soft"];
+pub const THEMES: &[&str] = &["default", "geek", "classy", "soft", "retro", "flat"];
 
 fn check_theme(t: &Option<String>) -> Result<()> {
     match t {
