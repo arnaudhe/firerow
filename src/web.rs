@@ -410,7 +410,8 @@ dialog#record-modal[open] { display:flex; animation:pop .14s ease-out; }
 button.modal-close { background:none; border:0; color:var(--muted); font-size:1.5rem; line-height:1;
                      padding:.1rem .45rem; border-radius:6px; }
 button.modal-close:hover { background:var(--bg); color:var(--fg); }
-.modal-body { overflow:auto; padding:1.2rem 1.4rem .4rem; }
+.modal-body { overflow:auto; padding:1.2rem 1.4rem .4rem; outline:none; }
+.modal-full:focus-visible, button.modal-close:focus-visible { outline:2px solid var(--accent); outline-offset:2px; border-radius:4px; }
 .modal-body dl.record { margin-top:1rem; }
 /* split view */
 .split-view { display:grid; grid-template-columns:minmax(260px, 320px) 1fr; gap:1.6rem; align-items:start; }
@@ -493,6 +494,13 @@ a.ov-app { flex-direction:column; gap:.3rem; border-top:3px solid var(--app); }
 a.ov-app strong { font-size:1.1rem; }
 a.ov-app .dot { display:inline-block; width:.6rem; height:.6rem; border-radius:50%; background:var(--app); margin-right:.5rem; }
 a.ov-app p { margin:0; color:var(--muted); font-size:.9rem; }
+/* links opening the record modal: a ↗ on hover, outside the text flow */
+a.rec { position:relative; }
+a.rec::after { content:""; position:absolute; left:100%; top:50%; width:.8em; height:.8em; margin-left:.2em;
+  transform:translateY(-50%); background:currentColor; opacity:0; transition:opacity .1s; pointer-events:none;
+  -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 17 17 7M9 7h8v8'/%3E%3C/svg%3E") center / contain no-repeat;
+          mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 17 17 7M9 7h8v8'/%3E%3C/svg%3E") center / contain no-repeat; }
+a.rec:hover::after, a.rec:focus-visible::after { opacity:.85; }
 "#;
 
 const ICON_EDIT: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>"#;
@@ -552,6 +560,20 @@ initTables(document);
 const RECORD = /^\/a\/[^/]+\/t\/[^/]+\/\d+$/;
 const dlg = document.getElementById('record-modal');
 if (dlg) {
+  // Links that open the modal get the class `rec` (CSS shows a ↗ on hover),
+  // also in content added later (modal body, split pane).
+  const markRecordLinks = root => {
+    const links = root.matches && root.matches('a[href]') ? [root] : [];
+    root.querySelectorAll && links.push(...root.querySelectorAll('a[href]'));
+    links.forEach(a => {
+      if (a.matches('.card-item, .open, [data-full]')) return; // items and buttons have their own icon
+      const u = new URL(a.href, location.href);
+      if (u.origin === location.origin && RECORD.test(u.pathname)) a.classList.add('rec');
+    });
+  };
+  markRecordLinks(document);
+  new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(n => { if (n.nodeType === 1) markRecordLinks(n); })))
+    .observe(document.body, { childList: true, subtree: true });
   const body = dlg.querySelector('.modal-body');
   const full = dlg.querySelector('.modal-full');
   const setOpen = path => {
@@ -730,7 +752,8 @@ fn layout(
                                 a.modal-full data-full href="#" { "Open page ↗" }
                                 button.modal-close type="button" aria-label="Close" { "×" }
                             }
-                            div.modal-body {}
+                            // Initial focus on the content (not on the first link, with a ring).
+                            div.modal-body tabindex="-1" autofocus {}
                         }
                     }
                 }
