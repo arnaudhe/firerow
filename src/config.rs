@@ -105,7 +105,8 @@ pub struct Table {
     /// Template used to display a row, e.g. "{first_name} {last_name}".
     /// Defaults to the first field.
     pub display: Option<String>,
-    pub fields: IndexMap<String, FieldDef>,
+    #[serde(deserialize_with = "deserialize_fields")]
+    pub fields: IndexMap<String, Field>,
 }
 
 /// `parent: person` or `parent: { table: person, label: Parent, children: Children }`.
@@ -134,27 +135,25 @@ impl Table {
     }
 }
 
-/// A field is either `name: type` or `name: { type: ..., label: ..., required: ... }`.
-#[derive(Debug)]
-pub enum FieldDef {
-    Short(FieldType),
-    Full(Field),
+/// Fields of a table: each is either `name: type` or
+/// `name: { type: ..., label: ..., required: ... }`. Hand-written so that a
+/// mistake in the long form reports the real problem (e.g. "unknown field
+/// `summ`") with the field's name.
+fn deserialize_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<IndexMap<String, Field>, D::Error> {
+    use serde::de::Error;
+    let raw = IndexMap::<String, serde_yaml::Value>::deserialize(d)?;
+    raw.into_iter()
+        .map(|(name, v)| {
+            let field = match v {
+                serde_yaml::Value::String(_) => FieldType::deserialize(v).map(|kind| Field { kind, ..Field::default() }),
+                v => Field::deserialize(v),
+            };
+            field.map(|f| (name.clone(), f)).map_err(|e| D::Error::custom(format!("field '{name}': {e}")))
+        })
+        .collect()
 }
 
-// Hand-written (rather than `untagged`) so that a mistake in the long form
-// reports the real problem (e.g. "unknown field `summ`").
-impl<'de> Deserialize<'de> for FieldDef {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        use serde::de::Error;
-        let v = serde_yaml::Value::deserialize(d)?;
-        match v {
-            serde_yaml::Value::String(_) => FieldType::deserialize(v).map(FieldDef::Short).map_err(D::Error::custom),
-            v => Field::deserialize(v).map(FieldDef::Full).map_err(D::Error::custom),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Field {
     /// Defaults to `string` (a `lookup` takes the type of its target, a `count` is a number).
@@ -283,6 +282,11 @@ impl Computed {
 }
 
 impl Field {
+    /// The field's label, or its name.
+    pub fn label_or<'a>(&'a self, name: &'a str) -> &'a str {
+        self.label.as_deref().unwrap_or(name)
+    }
+
     pub fn computed(&self) -> Option<Computed> {
         self.compute.as_deref().and_then(|c| Computed::parse(self.kind, c).ok())
     }
@@ -344,30 +348,6 @@ impl Field {
 
     pub fn option(&self, value: &str) -> Option<EnumOption<'_>> {
         self.options().into_iter().find(|o| o.value == value)
-    }
-}
-
-impl FieldDef {
-    pub fn field(&self) -> Field {
-        match self {
-            FieldDef::Short(kind) => {
-                Field {
-                    kind: *kind,
-                    label: None,
-                    required: false,
-                    table: None,
-                    reverse: None,
-                    values: None,
-                    compute: None,
-                    decimals: None,
-                    lookup: None,
-                    count: None,
-                    sum: None,
-                    derived: None,
-                }
-            }
-            FieldDef::Full(f) => f.clone(),
-        }
     }
 }
 
@@ -618,7 +598,7 @@ impl Table {
     pub fn relations_to<'a>(&'a self, target: &'a str) -> impl Iterator<Item = &'a str> + 'a {
         self.fields
             .iter()
-            .filter(move |(_, d)| d.field().table.as_deref() == Some(target))
+            .filter(move |(_, d)| d.table.as_deref() == Some(target))
             .map(|(n, _)| n.as_str())
     }
 }
@@ -720,7 +700,7 @@ impl App {
         let mut resolved = vec![];
         for (tname, t) in &self.tables {
             for (fname, def) in &t.fields {
-                let f = def.field();
+                let f = def;
                 let ctx = || format!("table '{tname}': field '{fname}'");
                 let kinds = [f.lookup.is_some(), f.count.is_some(), f.sum.is_some()].iter().filter(|x| **x).count();
                 if kinds == 0 {
@@ -740,7 +720,7 @@ impl App {
                             .tables
                             .get(&target)
                             .and_then(|tt| tt.fields.get(field))
-                            .map(FieldDef::field)
+                            
                             .ok_or_else(|| anyhow!("{}: unknown field '{field}' in table '{target}'", ctx()))?;
                         if tf.table.is_some() {
                             bail!("{}: '{target}.{field}' is a relation and cannot be looked up", ctx());
@@ -770,7 +750,7 @@ impl App {
         }
         let mut lookups = vec![];
         for (tname, fname, (derived, is_lookup)) in resolved {
-            if let Some(FieldDef::Full(f)) = self.tables.get_mut(&tname).unwrap().fields.get_mut(&fname) {
+            if let Some(f) = self.tables.get_mut(&tname).unwrap().fields.get_mut(&fname) {
                 if is_lookup {
                     lookups.push((tname.clone(), fname.clone()));
                 } else {
@@ -788,17 +768,19 @@ impl App {
             let before = pending.len();
             let mut still = vec![];
             for (tname, fname) in std::mem::take(&mut pending) {
-                let f = self.tables[&tname].fields[&fname].field();
-                let Some(Derived::Lookup { table: tt, field: tf, .. }) = &f.derived else { continue };
-                let target = self.tables[tt].fields[tf].field();
+                let Some(Derived::Lookup { table: tt, field: tf, .. }) = &self.tables[&tname].fields[&fname].derived
+                else {
+                    continue;
+                };
+                let target = &self.tables[tt].fields[tf];
                 if target.lookup.is_some() && !done.contains(&(tt.clone(), tf.clone())) {
                     still.push((tname, fname));
                     continue;
                 }
-                if let Some(FieldDef::Full(f)) = self.tables.get_mut(&tname).unwrap().fields.get_mut(&fname) {
-                    f.kind = target.kind;
-                    f.values = target.values.clone();
-                }
+                let (kind, values) = (target.kind, target.values.clone());
+                let f = &mut self.tables[&tname].fields[&fname];
+                f.kind = kind;
+                f.values = values;
                 done.insert((tname, fname));
             }
             let progress = still.len() < before;
@@ -825,7 +807,7 @@ impl App {
                 bail!("computed fields are nested too deeply ({} levels, at most {MAX_DEPTH}): {}", path.len(), path.join(" → "));
             }
             for (t, f) in app.dependencies(table, field) {
-                if app.tables[t].fields.get(f).is_some_and(|d| d.field().is_computed()) {
+                if app.tables[t].fields.get(f).is_some_and(|d| d.is_computed()) {
                     visit(app, (t, f), path)?;
                 }
             }
@@ -834,7 +816,7 @@ impl App {
         }
         for (tname, t) in &self.tables {
             for (fname, def) in &t.fields {
-                if def.field().is_computed() {
+                if def.is_computed() {
                     visit(self, (tname, fname), &mut vec![])?;
                 }
             }
@@ -845,10 +827,7 @@ impl App {
     /// Fields a computed field reads: `(table, field)`.
     pub fn dependencies<'a>(&'a self, table: &'a str, field: &str) -> Vec<(&'a str, &'a str)> {
         let Some(def) = self.tables[table].fields.get(field) else { return vec![] };
-        let f = match def {
-            FieldDef::Full(f) => f,
-            FieldDef::Short(_) => return vec![],
-        };
+        let f = def;
         match &f.derived {
             Some(Derived::Lookup { table: t, field: tf, .. }) | Some(Derived::Sum { table: t, field: tf, .. }) => {
                 vec![(t.as_str(), tf.as_str())]
@@ -879,7 +858,7 @@ impl App {
     /// Returns (link column, target table).
     pub fn resolve_link(&self, table: &str, link: &str, field: &str) -> Result<(String, String)> {
         let t = &self.tables[table];
-        let relation = t.fields.get(link).map(FieldDef::field).filter(|lf| !lf.is_computed()).and_then(|lf| lf.table);
+        let relation = t.fields.get(link).filter(|lf| !lf.is_computed()).and_then(|lf| lf.table.clone());
         match (relation, &t.parent) {
             (Some(target), _) => Ok((link.to_string(), target)),
             (None, Some(p)) if link == "parent" || link == p => Ok(("parent_id".to_string(), p.clone())),
@@ -887,7 +866,7 @@ impl App {
             (None, _) => {
                 let mut options = vec!["parent".to_string()];
                 options.extend(t.parent.iter().cloned());
-                options.extend(t.fields.iter().filter(|(_, d)| d.field().table.is_some()).map(|(n, _)| n.clone()));
+                options.extend(t.fields.iter().filter(|(_, d)| d.table.is_some()).map(|(n, _)| n.clone()));
                 let options: Vec<String> = options.iter().map(|o| format!("'{o}.{field}'")).collect();
                 bail!("'{link}' is not a link of '{table}' (use {})", options.join(", "))
             }
@@ -940,12 +919,12 @@ impl App {
                 if RESERVED.contains(&field.as_str()) {
                     bail!("table '{name}': field name '{field}' is reserved");
                 }
-                let f = def.field();
+                let f = def;
                 if let Some(expr) = &f.compute {
                     let c = Computed::parse(f.kind, expr).with_context(|| format!("table '{name}': field '{field}'"))?;
                     for used in c.fields() {
                         // Any field (computed ones too: cycles are checked below); numbers in formulas.
-                        let ok = match (&c, table.fields.get(used).map(FieldDef::field)) {
+                        let ok = match (&c, table.fields.get(used)) {
                             (Computed::Format(_), _) => {
                                 self.check_placeholder(name, used).with_context(|| format!("table '{name}': field '{field}'"))?;
                                 true
@@ -1023,8 +1002,8 @@ impl App {
         // A sum adds numbers (its target may itself be computed).
         for (tname, t) in &self.tables {
             for (fname, def) in &t.fields {
-                if let Some(Derived::Sum { table, field, .. }) = &def.field().derived {
-                    if self.tables[table].fields[field].field().kind != FieldType::Number {
+                if let Some(Derived::Sum { table, field, .. }) = &def.derived {
+                    if self.tables[table].fields[field].kind != FieldType::Number {
                         bail!("table '{tname}': field '{fname}': '{table}.{field}' is not a number");
                     }
                 }
@@ -1094,7 +1073,7 @@ impl App {
                 (None, None) => None,
                 (None, Some(_)) => bail!("'{raw}': the first step cannot have a link field"),
                 (Some(prev), Some(f)) => {
-                    let ok = t.fields.get(f).and_then(|d| d.field().table) == Some(prev.table.clone());
+                    let ok = t.fields.get(f).and_then(|d| d.table.as_deref()) == Some(prev.table.as_str());
                     if !ok {
                         bail!("'{raw}': '{f}' is not a relation from '{table}' to '{}'", prev.table);
                     }
@@ -1147,10 +1126,10 @@ impl App {
             let l = t.children_label.as_deref().unwrap_or(self.table_label(table));
             return (l.to_string(), None);
         }
-        let f = t.fields[col].field();
-        match f.reverse {
-            Some(r) => (r, None),
-            None => (self.table_label(table).to_string(), Some(f.label.unwrap_or_else(|| col.to_string()))),
+        let f = &t.fields[col];
+        match &f.reverse {
+            Some(r) => (r.clone(), None),
+            None => (self.table_label(table).to_string(), Some(f.label_or(col).to_string())),
         }
     }
 
@@ -1170,7 +1149,7 @@ impl App {
         self.tables.iter().flat_map(|(tn, t)| {
             t.fields
                 .iter()
-                .filter(|(_, d)| d.field().table.is_some())
+                .filter(|(_, d)| d.table.is_some())
                 .map(move |(f, _)| (tn.as_str(), f.as_str()))
         })
     }

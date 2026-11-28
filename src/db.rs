@@ -4,9 +4,9 @@ use std::collections::HashMap;
 
 use anyhow::{Context, Result};
 use chrono::{NaiveDate, NaiveDateTime};
-use rusqlite::{Connection, params_from_iter, types::Value};
+use rusqlite::{OptionalExtension, Connection, params_from_iter, types::Value};
 
-use crate::config::{App, Condition, Field, FieldType, Table};
+use crate::config::{App, Condition, Field, FieldType};
 
 /// One row of a configured table. `values` follow the order of the table fields.
 #[derive(Debug, Clone)]
@@ -16,6 +16,13 @@ pub struct Row {
     pub values: Vec<Value>,
     /// Display label (`display` template), computed by SQL.
     pub label: String,
+}
+
+impl Row {
+    /// The label to show: the computed label, or `#id` when it is empty.
+    pub fn display(&self) -> String {
+        if self.label.trim().is_empty() { format!("#{}", self.id) } else { self.label.clone() }
+    }
 }
 
 pub enum Filter<'a> {
@@ -77,7 +84,7 @@ fn field_sql(cfg: &App, table: &str, name: &str, depth: usize) -> String {
     if name == "id" {
         return format!("{me}.id");
     }
-    let Some(f) = cfg.tables[table].fields.get(name).map(|d| d.field()) else { return "NULL".into() };
+    let Some(f) = cfg.tables[table].fields.get(name).map(|d| d) else { return "NULL".into() };
     if !f.is_computed() {
         return format!("{me}.\"{name}\"");
     }
@@ -177,7 +184,7 @@ fn label_sql(cfg: &App, table: &str, depth: usize) -> String {
         },
         None => match t.fields.get_index(0) {
             // A relation as first field shows the linked row's label.
-            Some((name, d)) if d.field().table.is_some() && !d.field().is_computed() => {
+            Some((name, d)) if d.table.is_some() && !d.is_computed() => {
                 vec![Part::Field(format!("{name}.display"))]
             }
             Some((name, _)) => vec![Part::Field(name.clone())],
@@ -207,8 +214,8 @@ pub fn sync_schema(conn: &Connection, cfg: &App) -> Result<()> {
                 cfg.sql(parent)
             ));
         }
-        for (field, def) in table.fields.iter().filter(|(_, d)| !d.field().is_computed()) {
-            cols.push(column_def(cfg, field, &def.field()));
+        for (field, def) in table.fields.iter().filter(|(_, d)| !d.is_computed()) {
+            cols.push(column_def(cfg, field, &def));
         }
         conn.execute(&format!("CREATE TABLE IF NOT EXISTS \"{name}\" ({})", cols.join(", ")), [])
             .with_context(|| format!("creating table {name}"))?;
@@ -221,10 +228,10 @@ pub fn sync_schema(conn: &Connection, cfg: &App) -> Result<()> {
         if table.parent.is_some() && !existing.iter().any(|c| c == "parent_id") {
             conn.execute(&format!("ALTER TABLE \"{name}\" ADD COLUMN parent_id INTEGER"), [])?;
         }
-        for (field, def) in table.fields.iter().filter(|(_, d)| !d.field().is_computed()) {
+        for (field, def) in table.fields.iter().filter(|(_, d)| !d.is_computed()) {
             if !existing.contains(field) {
                 conn.execute(
-                    &format!("ALTER TABLE \"{name}\" ADD COLUMN {}", column_def(cfg, field, &def.field())),
+                    &format!("ALTER TABLE \"{name}\" ADD COLUMN {}", column_def(cfg, field, &def)),
                     [],
                 )
                 .with_context(|| format!("adding column {name}.{field}"))?;
@@ -237,7 +244,7 @@ pub fn sync_schema(conn: &Connection, cfg: &App) -> Result<()> {
             )?;
         }
         for (field, def) in &table.fields {
-            if def.field().kind == FieldType::Relation {
+            if def.kind == FieldType::Relation {
                 conn.execute(
                     &format!("CREATE INDEX IF NOT EXISTS \"{name}_{field}\" ON \"{name}\"(\"{field}\")"),
                     [],
@@ -271,7 +278,7 @@ pub fn fetch_where(
     let has_parent = t.parent.is_some();
     let mut cols = vec!["id".to_string()];
     cols.push(if has_parent { "parent_id".into() } else { "NULL".into() });
-    cols.extend(t.fields.iter().map(|(name, def)| match def.field().is_computed() {
+    cols.extend(t.fields.iter().map(|(name, def)| match def.is_computed() {
         true => format!("{} AS \"{name}\"", field_sql(cfg, table, name, 0)),
         false => format!("\"{name}\""),
     }));
@@ -319,7 +326,7 @@ pub fn fetch_where(
         wheres.push(cond);
         // Counts and computed numbers have no column affinity: compare them with numbers.
         let numeric = c.count.is_some()
-            || t.fields.get(&c.field).is_some_and(|d| d.field().is_computed() && d.field().kind == FieldType::Number);
+            || t.fields.get(&c.field).is_some_and(|d| d.is_computed() && d.kind == FieldType::Number);
         args.extend(vals.into_iter().map(|v| match (numeric, v.parse::<i64>(), v.parse::<f64>()) {
             (true, Ok(n), _) => Value::Integer(n),
             (true, _, Ok(x)) => Value::Real(x),
@@ -356,6 +363,42 @@ pub fn count(conn: &Connection, cfg: &App, table: &str) -> Result<i64> {
     Ok(conn.query_row(&format!("SELECT COUNT(*) FROM \"{}\"", cfg.sql(table)), [], |r| r.get(0))?)
 }
 
+/// Whether a row exists.
+pub fn exists(conn: &Connection, cfg: &App, table: &str, id: i64) -> Result<bool> {
+    let sql = format!("SELECT 1 FROM \"{}\" WHERE id = ?", cfg.sql(table));
+    Ok(conn.prepare(&sql)?.exists([id])?)
+}
+
+/// Parent of a row: `None` if the row does not exist, `Some(None)` for a root.
+pub fn parent_of(conn: &Connection, cfg: &App, table: &str, id: i64) -> Result<Option<Option<i64>>> {
+    if cfg.tables[table].parent.is_none() {
+        return Ok(exists(conn, cfg, table, id)?.then_some(None));
+    }
+    let sql = format!("SELECT parent_id FROM \"{}\" WHERE id = ?", cfg.sql(table));
+    Ok(conn.query_row(&sql, [id], |r| r.get(0)).optional()?)
+}
+
+/// Ids of the rows of `table` whose column `col` holds `value`.
+pub fn ids_where(conn: &Connection, cfg: &App, table: &str, col: &str, value: i64) -> Result<Vec<i64>> {
+    let sql = format!("SELECT id FROM \"{}\" WHERE \"{col}\" = ? ORDER BY id", cfg.sql(table));
+    let mut stmt = conn.prepare(&sql)?;
+    let ids = stmt.query_map([value], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    Ok(ids)
+}
+
+/// (id, label) of every row of a table, without computing its other fields:
+/// for drop-downs and links to rows.
+pub fn labels(conn: &Connection, cfg: &App, table: &str) -> Result<Vec<(i64, String)>> {
+    let sql = format!("SELECT a0.id, {} FROM \"{}\" AS a0 ORDER BY a0.id", label_sql(cfg, table, 0), cfg.sql(table));
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([], |r| {
+        let id: i64 = r.get(0)?;
+        let label: Option<String> = r.get(1)?;
+        Ok((id, label.filter(|l| !l.trim().is_empty()).unwrap_or_else(|| format!("#{id}"))))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 pub fn get(conn: &Connection, cfg: &App, table: &str, id: i64) -> Result<Option<Row>> {
     Ok(fetch(conn, cfg, table, Filter::Id(id), None)?.into_iter().next())
 }
@@ -375,7 +418,7 @@ fn form_values(
         return Err(format!("{} is required", cfg.parent_label(table)));
     }
     if let (Some(parent), Some(pid)) = (&t.parent, parent_id) {
-        if get(conn, cfg, parent, pid).map_err(|e| e.to_string())?.is_none() {
+        if !exists(conn, cfg, parent, pid).map_err(|e| e.to_string())? {
             return Err(format!("parent #{pid} does not exist"));
         }
     }
@@ -386,9 +429,9 @@ fn form_values(
         cols.push("parent_id".to_string());
         args.push(parent_id.map_or(Value::Null, Value::Integer));
     }
-    for (name, def) in t.fields.iter().filter(|(_, d)| !d.field().is_computed()) {
-        let f = def.field();
-        let label = f.label.as_deref().unwrap_or(name);
+    for (name, def) in t.fields.iter().filter(|(_, d)| !d.is_computed()) {
+        let f = def;
+        let label = f.label_or(name);
         let raw = form.get(name).map(|s| s.trim()).unwrap_or("");
         let value = parse_value(f.kind, raw).map_err(|e| format!("{label}: {e}"))?;
         if let (FieldType::Enum, Value::Text(v)) = (f.kind, &value) {
@@ -398,7 +441,7 @@ fn form_values(
             }
         }
         if let (Some(target), Value::Integer(id)) = (&f.table, &value) {
-            if get(conn, cfg, target, *id).map_err(|e| e.to_string())?.is_none() {
+            if !exists(conn, cfg, target, *id).map_err(|e| e.to_string())? {
                 return Err(format!("{label}: {} #{id} does not exist", cfg.table_label(target)));
             }
         }
@@ -437,7 +480,7 @@ pub fn update(
     parent_id: Option<i64>,
     form: &HashMap<String, String>,
 ) -> Result<(), String> {
-    if get(conn, cfg, table, id).map_err(|e| e.to_string())?.is_none() {
+    if !exists(conn, cfg, table, id).map_err(|e| e.to_string())? {
         return Err(format!("record #{id} does not exist"));
     }
     if cfg.tables[table].is_recursive(table) {
@@ -466,7 +509,7 @@ fn check_no_cycle(conn: &Connection, cfg: &App, table: &str, id: i64, parent: Op
         if steps > 10_000 {
             break;
         }
-        cur = get(conn, cfg, table, p).map_err(|e| e.to_string())?.and_then(|r| r.parent_id);
+        cur = parent_of(conn, cfg, table, p).map_err(|e| e.to_string())?.flatten();
     }
     Ok(())
 }
@@ -477,7 +520,7 @@ pub fn link_optional(cfg: &App, table: &str, col: &str) -> bool {
     let t = &cfg.tables[table];
     match col {
         "parent_id" => t.is_recursive(table),
-        f => t.fields.get(f).is_some_and(|d| !d.field().required && d.field().table.is_some()),
+        f => t.fields.get(f).is_some_and(|d| !d.required && d.table.is_some()),
     }
 }
 
@@ -487,7 +530,7 @@ pub fn link_assignable(cfg: &App, table: &str, col: &str) -> bool {
     let t = &cfg.tables[table];
     match col {
         "parent_id" => t.is_recursive(table),
-        f => t.fields.get(f).is_some_and(|d| d.field().table.is_some()),
+        f => t.fields.get(f).is_some_and(|d| d.table.is_some()),
     }
 }
 
@@ -496,10 +539,7 @@ fn link_target<'a>(cfg: &'a App, table: &str, col: &str) -> Option<&'a str> {
     let t = &cfg.tables[table];
     match col {
         "parent_id" => t.parent.as_deref(),
-        f => t.fields.get(f).and_then(|d| match d {
-            crate::config::FieldDef::Full(f) => f.table.as_deref(),
-            crate::config::FieldDef::Short(_) => None,
-        }),
+        f => t.fields.get(f).and_then(|d| d.table.as_deref()),
     }
 }
 
@@ -512,12 +552,12 @@ pub fn set_link(conn: &Connection, cfg: &App, table: &str, id: i64, col: &str, t
     if !allowed {
         return Err("this link cannot be changed here".into());
     }
-    if get(conn, cfg, table, id).map_err(|e| e.to_string())?.is_none() {
+    if !exists(conn, cfg, table, id).map_err(|e| e.to_string())? {
         return Err(format!("record #{id} does not exist"));
     }
     if let Some(target_id) = to {
         let target = link_target(cfg, table, col).ok_or("unknown link")?;
-        if get(conn, cfg, target, target_id).map_err(|e| e.to_string())?.is_none() {
+        if !exists(conn, cfg, target, target_id).map_err(|e| e.to_string())? {
             return Err(format!("{} #{target_id} does not exist", cfg.table_label(target)));
         }
         if col == "parent_id" {
@@ -548,10 +588,9 @@ pub fn delete_plan(conn: &Connection, cfg: &App, table: &str, id: i64) -> Result
     let mut queue = vec![(table.to_string(), id)];
     while let Some((t, pid)) = queue.pop() {
         for child in cfg.children_of(&t) {
-            let kids = fetch(conn, cfg, child, Filter::Link("parent_id", Some(pid)), None)?;
+            let kids = ids_where(conn, cfg, child, "parent_id", pid)?;
             let new: Vec<i64> = kids
-                .iter()
-                .map(|k| k.id)
+                .into_iter()
                 .filter(|k| seen.entry(child.to_string()).or_default().insert(*k))
                 .collect();
             for k in &new {
@@ -569,12 +608,12 @@ pub fn delete_plan(conn: &Connection, cfg: &App, table: &str, id: i64) -> Result
     for (t, f) in cfg.relations_to_all() {
         let mut count = 0;
         for (target, ids) in &deleted {
-            if cfg.tables[t].fields[f].field().table.as_deref() != Some(target.as_str()) {
+            if cfg.tables[t].fields[f].table.as_deref() != Some(target.as_str()) {
                 continue;
             }
             for id in ids {
-                for r in fetch(conn, cfg, t, Filter::Link(f, Some(*id)), None)? {
-                    if !seen.get(t).is_some_and(|s| s.contains(&r.id)) {
+                for rid in ids_where(conn, cfg, t, f, *id)? {
+                    if !seen.get(t).is_some_and(|s| s.contains(&rid)) {
                         count += 1;
                     }
                 }
@@ -674,11 +713,6 @@ pub fn show(v: &Value) -> String {
     }
 }
 
-/// Display label of a row (computed by SQL from the `display` template).
-pub fn label(_t: &Table, row: &Row) -> String {
-    if row.label.trim().is_empty() { format!("#{}", row.id) } else { row.label.clone() }
-}
-
 /// Labels of the rows referenced by the relation fields of a table:
 /// field index → (target table, id → label).
 pub type RelLabels = HashMap<usize, (String, HashMap<i64, String>)>;
@@ -686,12 +720,8 @@ pub type RelLabels = HashMap<usize, (String, HashMap<i64, String>)>;
 pub fn relation_labels(conn: &Connection, cfg: &App, table: &str) -> Result<RelLabels> {
     let mut out = RelLabels::new();
     for (i, def) in cfg.tables[table].fields.values().enumerate() {
-        if let Some(target) = def.field().table {
-            let tt = &cfg.tables[&target];
-            let labels = fetch(conn, cfg, &target, Filter::All, None)?
-                .iter()
-                .map(|r| (r.id, label(tt, r)))
-                .collect();
+        if let Some(target) = def.table.clone() {
+            let labels = labels(conn, cfg, &target)?.into_iter().collect();
             out.insert(i, (target, labels));
         }
     }
@@ -898,7 +928,7 @@ apps:
         let conn = Connection::open_in_memory().unwrap();
         sync_schema(&conn, a).unwrap();
         // A lookup takes the type (and enum values) of its target.
-        let vk = a.tables["event"].fields["venue_kind"].field();
+        let vk = &a.tables["event"].fields["venue_kind"];
         assert_eq!((vk.kind, vk.options().len()), (FieldType::Enum, 2));
 
         let lyon = insert(&conn, a, "site", None, &form(&[("name", "Lyon"), ("capacity", "200"), ("kind", "hall")])).unwrap();
@@ -974,8 +1004,8 @@ apps:
         let a = &cfg.apps["t"];
         let conn = Connection::open_in_memory().unwrap();
         sync_schema(&conn, a).unwrap();
-        assert_eq!(a.tables["event"].fields["venue_kind"].field().kind, FieldType::Enum);
-        assert_eq!(a.tables["event"].fields["venue_map"].field().kind, FieldType::Url);
+        assert_eq!(a.tables["event"].fields["venue_kind"].kind, FieldType::Enum);
+        assert_eq!(a.tables["event"].fields["venue_map"].kind, FieldType::Url);
 
         let lyon = insert(&conn, a, "site", None, &form(&[("name", "Lyon"), ("city", "Lyon"), ("kind", "hall")])).unwrap();
         insert(&conn, a, "event", Some(lyon), &form(&[("title", "A"), ("attendees", "300"), ("days", "3")])).unwrap();

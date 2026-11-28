@@ -20,7 +20,7 @@ use rusqlite::Connection;
 use serde_yaml::Value;
 
 use crate::config::{App, Config};
-use crate::db::{self, Filter};
+use crate::db;
 
 type Rows = Vec<IndexMap<String, Value>>;
 type SeedFile = IndexMap<String, IndexMap<String, Rows>>;
@@ -48,7 +48,7 @@ pub fn load(conn: &Connection, cfg: &Config, path: &Path) -> Result<()> {
 
 fn is_empty(conn: &Connection, app: &App) -> Result<bool> {
     for table in app.tables.keys() {
-        if !db::fetch(conn, app, table, Filter::All, None)?.is_empty() {
+        if db::count(conn, app, table)? > 0 {
             return Ok(false);
         }
     }
@@ -86,11 +86,11 @@ fn load_app(conn: &Connection, app: &App, tables: &IndexMap<String, Rows>) -> Re
                     }
                     _ => {
                         let def = t.fields.get(name).ok_or_else(|| anyhow!("{}: unknown field '{name}'", ctx()))?;
-                        if def.field().is_computed() {
+                        if def.is_computed() {
                             bail!("{}: '{name}' is computed and cannot be set", ctx());
                         }
-                        let text = match def.field().table {
-                            Some(target) => resolve(&keys, value, &target).with_context(ctx)?.to_string(),
+                        let text = match &def.table {
+                            Some(target) => resolve(&keys, value, target).with_context(ctx)?.to_string(),
                             None => scalar(value).with_context(ctx)?,
                         };
                         form.insert(name.clone(), text);

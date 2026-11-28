@@ -430,15 +430,14 @@ fn row_select(
     empty_label: &str,
     autofocus: bool,
     selected: Option<i64>,
-    exclude: &dyn Fn(&Row) -> bool,
+    exclude: &dyn Fn(i64) -> bool,
 ) -> Result<Markup, AppError> {
-    let rows: Vec<Row> = db::fetch(conn, cfg, target, Filter::All, None)?.into_iter().filter(|r| !exclude(r)).collect();
-    let t = &cfg.tables[target];
+    let rows: Vec<(i64, String)> = db::labels(conn, cfg, target)?.into_iter().filter(|(id, _)| !exclude(*id)).collect();
     Ok(html! {
         select name=(name) required[required] autofocus[autofocus] {
             @if !required { option value="" { (empty_label) } }
             @if required && rows.is_empty() { option value="" disabled selected { "(no " (cfg.table_label(target)) ")" } }
-            @for r in &rows { option value=(r.id) selected[selected == Some(r.id)] { (db::label(t, r)) } }
+            @for (id, label) in &rows { option value=(id) selected[selected == Some(*id)] { (label) } }
         }
     })
 }
@@ -525,7 +524,7 @@ fn record_form(
 
     // In a recursive table, a record cannot move under itself (or below it:
     // checked when saving).
-    let not_self = |r: &Row| edit.is_some_and(|e| recursive && e.id == r.id);
+    let not_self = |id: i64| edit.is_some_and(|e| recursive && e.id == id);
     let parent = match (&t.parent, fixed_value(fixed, "parent_id")) {
         (None, _) => html! {},
         (Some(_), Some(v)) => html! { input type="hidden" name="_parent" value=(hidden_value(v)); },
@@ -541,7 +540,7 @@ fn record_form(
     let mut first = !matches!((&t.parent, fixed_value(fixed, "parent_id")), (Some(_), None));
     let mut inputs = vec![];
     for (i, (name, def)) in t.fields.iter().enumerate() {
-        let f = def.field();
+        let f = def;
         if f.is_computed() {
             continue;
         }
@@ -574,7 +573,7 @@ fn record_form(
             },
         };
         inputs.push(html! {
-            label { (f.label.as_deref().unwrap_or(name)) @if f.required { " *" } (control) }
+            label { (f.label_or(name)) @if f.required { " *" } (control) }
         });
     }
     let body = html! {
@@ -595,7 +594,7 @@ fn record_form(
             danger: false,
         }),
         Some(row) => {
-            let label = db::label(t, row);
+            let label = row.display();
             modal_form(ModalForm {
                 id: dialog_id("edit"),
                 button: html! { (PreEscaped(ICON_EDIT)) "Edit" },
@@ -617,7 +616,7 @@ fn delete_form(cfg: &Ctx, conn: &Connection, table: &str, row: &Row, after: &str
         return Ok(html! {});
     }
     let plan = db::delete_plan(conn, cfg, table, row.id)?;
-    let label = db::label(&cfg.tables[table], row);
+    let label = row.display();
     let also: Vec<(String, usize)> = plan
         .deleted
         .iter()
@@ -639,7 +638,7 @@ fn delete_form(cfg: &Ctx, conn: &Connection, table: &str, row: &Row, after: &str
                 div.impact-title { "Kept, without their link" }
                 ul {
                     @for (t, f, n) in &plan.unlinked {
-                        @let fl = cfg.tables[t].fields[f.as_str()].field().label.unwrap_or_else(|| f.clone());
+                        @let fl = cfg.tables[t].fields[f.as_str()].label_or(f);
                         li { strong { (n) } " " (cfg.table_label(t)) " lose their " (fl) }
                     }
                 }
@@ -665,26 +664,19 @@ fn link_form(cfg: &Ctx, conn: &Connection, table: &str, col: &str, to: i64, here
     if !cfg.write {
         return Ok(html! {});
     }
-    let t = &cfg.tables[table];
-    let rows = db::fetch(conn, cfg, table, Filter::All, None)?;
-    // Already linked rows, and (recursive parent) the record and its ancestors, are left out.
-    let mut excluded = std::collections::HashSet::new();
+    // Rows already linked to `to`, and (recursive parent) `to` and its ancestors, are left out.
+    let mut excluded: std::collections::HashSet<i64> = db::ids_where(conn, cfg, table, col, to)?.into_iter().collect();
     if col == "parent_id" {
         let mut cur = Some(to);
         while let Some(id) = cur {
-            if !excluded.insert(id) { break; }
-            cur = db::get(conn, cfg, table, id)?.and_then(|r| r.parent_id);
+            if !excluded.insert(id) {
+                break;
+            }
+            cur = db::parent_of(conn, cfg, table, id)?.flatten();
         }
     }
-    let idx = t.fields.get_index_of(col);
-    let candidates: Vec<&Row> = rows
-        .iter()
-        .filter(|r| !excluded.contains(&r.id))
-        .filter(|r| match idx {
-            Some(i) => r.values[i] != rusqlite::types::Value::Integer(to),
-            None => r.parent_id != Some(to),
-        })
-        .collect();
+    let candidates: Vec<(i64, String)> =
+        db::labels(conn, cfg, table)?.into_iter().filter(|(id, _)| !excluded.contains(id)).collect();
     let (name, _) = cfg.link_label(table, col);
     let body = html! {
         input type="hidden" name="_return" value=(here);
@@ -694,7 +686,7 @@ fn link_form(cfg: &Ctx, conn: &Connection, table: &str, col: &str, to: i64, here
             (cfg.table_label(table))
             select name="_row" required autofocus {
                 @if candidates.is_empty() { option value="" disabled selected { "(nothing to link)" } }
-                @for r in &candidates { option value=(r.id) { (db::label(t, r)) } }
+                @for (id, label) in &candidates { option value=(id) { (label) } }
             }
         }
     };
@@ -861,7 +853,7 @@ fn badge(label: &str, color: &str) -> Markup {
 fn value(cfg: &Ctx, table: &str, row: &Row, i: usize, rels: &RelLabels, link: bool) -> Markup {
     use rusqlite::types::Value;
     let v = &row.values[i];
-    let f = cfg.tables[table].fields[i].field();
+    let f = &cfg.tables[table].fields[i];
     match (rels.get(&i), v) {
         (Some((target, labels)), Value::Integer(id)) => {
             let label = labels.get(id).cloned().unwrap_or_else(|| format!("#{id}"));
@@ -907,7 +899,7 @@ fn record_fields(cfg: &Ctx, conn: &Connection, table: &str, row: &Row) -> Result
     let t = &cfg.tables[table];
     let rels = db::relation_labels(conn, cfg, table)?;
     let parent = match (&t.parent, row.parent_id) {
-        (Some(pt), Some(pid)) => db::get(conn, cfg, pt, pid)?.map(|p| (pt, pid, db::label(&cfg.tables[pt], &p))),
+        (Some(pt), Some(pid)) => db::get(conn, cfg, pt, pid)?.map(|p| (pt, pid, p.display())),
         _ => None,
     };
     Ok(html! {
@@ -917,7 +909,7 @@ fn record_fields(cfg: &Ctx, conn: &Connection, table: &str, row: &Row) -> Result
             }
             @for (i, (name, def)) in t.fields.iter().enumerate() {
                 div {
-                    dt { (def.field().label.unwrap_or_else(|| name.clone())) }
+                    dt { (def.label_or(name)) }
                     @if row.values[i] == rusqlite::types::Value::Null {
                         dd.none { "—" }
                     } @else {
@@ -1014,21 +1006,18 @@ fn table_card(
         .collect();
     let parent_col = t.parent.as_ref().filter(|_| cols.contains(&Col::Parent));
     let parents: HashMap<i64, String> = match parent_col {
-        Some(p) => db::fetch(conn, cfg, p, Filter::All, None)?
-            .iter()
-            .map(|r| (r.id, db::label(&cfg.tables[p], r)))
-            .collect(),
+        Some(p) => db::labels(conn, cfg, p)?.into_iter().collect(),
         None => HashMap::new(),
     };
     let label_head = match skip.as_slice() {
-        [f] => t.fields[*f].field().label.unwrap_or_else(|| f.to_string()),
+        [f] => t.fields[*f].label_or(f).to_string(),
         _ => "Name".to_string(),
     };
     let sorted = |name: &str| match sort {
         Some((s, desc)) if s == name => Some(if desc { "descending" } else { "ascending" }),
         _ => None,
     };
-    let is_num = |i: usize| t.fields[i].field().kind == FieldType::Number;
+    let is_num = |i: usize| t.fields[i].kind == FieldType::Number;
     Ok(html! {
         div.tcard {
             div.tcard-head {
@@ -1057,7 +1046,7 @@ fn table_card(
                                     Col::Field(i) => {
                                         @let (name, def) = t.fields.get_index(*i).unwrap();
                                         th.num[is_num(*i)] data-col aria-sort=[sorted(name)] {
-                                            (def.field().label.unwrap_or_else(|| name.clone()))
+                                            (def.label_or(name))
                                         }
                                     }
                                 }
@@ -1070,7 +1059,7 @@ fn table_card(
                                 tr data-href=(href) {
                                     @for c in &cols {
                                         @match c {
-                                            Col::Label => td.first { a href=(href) { (db::label(t, r)) } },
+                                            Col::Label => td.first { a href=(href) { (r.display()) } },
                                             Col::Parent => td {
                                                 @if let (Some(ptable), Some((pid, plabel))) = (parent_col, r.parent_id.and_then(|p| parents.get(&p).map(|l| (p, l)))) {
                                                     a href={ (cfg.base) "/t/" (ptable) "/" (pid) } { (plabel) }
@@ -1174,8 +1163,7 @@ async fn app_home(State(st): St, Extension(viewer): Extension<Viewer>, Path(app)
             @for (name, t) in &cfg.tables {
                 @let children: Vec<&str> = cfg.children_of(name).filter(|c| c != name).collect();
                 @let incoming: Vec<(&str, &str)> = cfg.relations_to(name).collect();
-                @let relations: Vec<(&String, crate::config::Field)> = t.fields.iter()
-                    .map(|(f, d)| (f, d.field()))
+                @let relations: Vec<(&String, &crate::config::Field)> = t.fields.iter()
                     .filter(|(_, f)| f.table.is_some() && !f.is_computed())
                     .collect();
                 a.ov-table href={ (cfg.base) "/t/" (name) } {
@@ -1199,16 +1187,16 @@ async fn app_home(State(st): St, Extension(viewer): Extension<Viewer>, Path(app)
                         @for (f, rf) in &relations {
                             span.ov-link {
                                 span.ov-arrow { "→" }
-                                (rf.label.clone().unwrap_or_else(|| f.to_string()))
+                                (rf.label_or(f))
                                 @if let Some(target) = &rf.table { span.muted { " · " (cfg.table_label(target)) } }
                             }
                         }
                     }
                     div.ov-fields {
                         @for (f, d) in t.fields.iter().take(6) {
-                            @let fd = d.field();
+                            @let fd = d;
                             span.ov-chip.computed[fd.is_computed()] title=[fd.is_computed().then_some("computed")] {
-                                (fd.label.clone().unwrap_or_else(|| f.to_string()))
+                                (fd.label_or(f))
                             }
                         }
                         @if t.fields.len() > 6 { span.ov-chip.more { "+" (t.fields.len() - 6) } }
@@ -1262,7 +1250,7 @@ fn view_summary(cfg: &Ctx, k: &ViewKind) -> String {
             s += " · filtered";
         }
         if let Some(g) = &o.group {
-            let label = cfg.tables[table].fields.get(g).and_then(|d| d.field().label).unwrap_or_else(|| g.clone());
+            let label = cfg.tables[table].fields.get(g).map_or(g.as_str(), |d| d.label_or(g)).to_string();
             s += &format!(" · by {}", label.to_lowercase());
         }
         s
@@ -1421,7 +1409,7 @@ impl Grouped {
             Value::Null => NULL_GROUP.to_string(),
             v => db::show(v),
         };
-        let f = t.fields[idx].field();
+        let f = &t.fields[idx];
         let rels = db::relation_labels(conn, cfg, table)?;
         // One sample row per key, to render its label like any value.
         let mut firsts: Vec<(String, &Row, usize)> = vec![];
@@ -1679,7 +1667,7 @@ fn item_column(cfg: &Ctx, conn: &Connection, c: ItemColumn) -> Result<Markup, Ap
                         div.item-top {
                             // Inline, so that the icon follows the last word of a wrapped label.
                             span.label-line {
-                                a.card-item href=((c.href)(r)) { span.item-label { (db::label(t, r)) } }
+                                a.card-item href=((c.href)(r)) { span.item-label { (r.display()) } }
                                 @if c.open_button {
                                     // Word joiner: no line break between the label and the icon.
                                     "\u{2060}"
@@ -1695,10 +1683,10 @@ fn item_column(cfg: &Ctx, conn: &Connection, c: ItemColumn) -> Result<Markup, Ap
                                 // The configured fields, in their order.
                                 @for (fi, name, def) in shown.iter().filter_map(|n| t.fields.get_full(n.as_str())) {
                                     @if r.values[fi] != rusqlite::types::Value::Null {
-                                        @let f = def.field();
+                                        @let f = def;
                                         span.meta {
                                             @if f.kind != FieldType::Enum {
-                                                span.k { (f.label.unwrap_or_else(|| name.clone())) }
+                                                span.k { (f.label_or(name)) }
                                             }
                                             (value(cfg, table, r, fi, &rels, false))
                                         }
@@ -1809,7 +1797,7 @@ fn tree_level(
         };
         items.push(html! {
             li {
-                a href={ (cfg.base) "/t/" (step.table) "/" (r.id) } { (db::label(t, r)) }
+                a href={ (cfg.base) "/t/" (step.table) "/" (r.id) } { (r.display()) }
                 @let (kind, via) = step_label(cfg, step);
                 span.kind { (kind) }
                 @if let Some(v) = via { span.via { "via " (v) } }
@@ -1843,14 +1831,14 @@ fn record_body(
     while let (Some(pid), Some(ptable)) = (cur_parent, cfg.tables[&cur_table].parent.clone()) {
         if crumbs.len() > 50 { break; }
         let Some(p) = db::get(conn, cfg, &ptable, pid)? else { break };
-        crumbs.push((ptable.clone(), p.id, db::label(&cfg.tables[&ptable], &p)));
+        crumbs.push((ptable.clone(), p.id, p.display()));
         cur_parent = p.parent_id;
         cur_table = ptable;
     }
     crumbs.reverse();
 
     // (table, link column): children, then rows pointing here through a relation.
-    let record_label = db::label(&cfg.tables[table], row);
+    let record_label = row.display();
     let mut links: Vec<(&str, &str)> = cfg.children_of(table).map(|c| (c, "parent_id")).collect();
     links.extend(cfg.relations_to(table));
     let mut sections = vec![];
@@ -1875,7 +1863,7 @@ fn record_body(
         sections.push(table_card(cfg, conn, child, Some(title), &kids, None, Some(col), None, actions, unlink)?);
     }
 
-    let label = db::label(&cfg.tables[table], row);
+    let label = row.display();
     Ok(html! {
         div.crumbs {
             a href={ (cfg.base) "/t/" (table) } { (cfg.table_label(&table)) }
@@ -1923,7 +1911,7 @@ async fn record_page(
         None => format!("{}/t/{table}", cfg.base),
     };
     let body = record_body(cfg, &conn, &table, &row, &here, &after_delete, q.error.as_deref())?;
-    let label = db::label(&cfg.tables[&table], &row);
+    let label = row.display();
     if partial {
         return Ok(body.into_response());
     }
