@@ -349,6 +349,23 @@ pub fn set_field(conn: &Connection, cfg: &App, table: &str, id: i64, field: &str
     Ok(())
 }
 
+/// Default values of the stored fields of `table` (`default:`), computed for
+/// the user of the connection (`$me`); empty defaults are left out.
+pub fn defaults(conn: &Connection, cfg: &App, table: &str) -> Result<HashMap<String, Value>> {
+    let fields: Vec<(&String, &Expr)> =
+        cfg.tables[table].fields.iter().filter_map(|(n, f)| f.default_expr.as_ref().map(|e| (n, e))).collect();
+    if fields.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let exprs: Vec<String> = fields.iter().map(|(_, e)| crate::expr::sql(cfg, e, table, 0)).collect();
+    let values: Vec<Value> = conn.query_row(&format!("SELECT {}", exprs.join(", ")), [], |r| {
+        (0..fields.len()).map(|i| r.get(i)).collect::<Result<_, _>>()
+    })?;
+    Ok(fields.into_iter().zip(values).filter(|(_, v)| *v != Value::Null).map(|((n, _), v)| (n.clone(), v)).collect())
+}
+
+/// Inserts a row. Fields absent from `form` take their default value
+/// (a field submitted empty stays empty).
 pub fn insert(
     conn: &Connection,
     cfg: &App,
@@ -356,7 +373,11 @@ pub fn insert(
     parent_id: Option<i64>,
     form: &HashMap<String, String>,
 ) -> Result<i64, String> {
-    let (cols, args) = form_values(conn, cfg, table, parent_id, form)?;
+    let mut form = form.clone();
+    for (name, v) in defaults(conn, cfg, table).map_err(|e| e.to_string())? {
+        form.entry(name).or_insert_with(|| show(&v));
+    }
+    let (cols, args) = form_values(conn, cfg, table, parent_id, &form)?;
     let marks = vec!["?"; cols.len()].join(", ");
     conn.execute(
         &format!("INSERT INTO \"{}\" ({}) VALUES ({marks})", cfg.sql(table), cols.join(", ")),
@@ -538,7 +559,8 @@ pub fn delete(conn: &Connection, cfg: &App, table: &str, id: i64) -> Result<()> 
     Ok(())
 }
 
-fn parse_value(kind: FieldType, raw: &str) -> Result<Value, String> {
+/// A submitted text as the value of a field of type `kind` (empty = NULL).
+pub(crate) fn parse_value(kind: FieldType, raw: &str) -> Result<Value, String> {
     if raw.is_empty() {
         return Ok(Value::Null);
     }

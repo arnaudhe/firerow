@@ -66,6 +66,7 @@ apps:
           status:
             type: enum
             required: true
+            default: planned          # a new event starts as planned
             values:
               - { value: planned,   label: Planned,   color: blue }
               - { value: confirmed, label: Confirmed, color: green }

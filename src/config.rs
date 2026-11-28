@@ -200,6 +200,12 @@ pub struct Field {
     pub count: Option<String>,
     /// Sum: short for `compute: { sum: <table>.<field> }`.
     pub sum: Option<String>,
+    /// Value proposed for a new row (stored fields): a value or an
+    /// expression without fields (`$today`, `{ add: [$today, 14] }`, `$me`).
+    pub default: Option<serde_yaml::Value>,
+    /// `default`, parsed and checked (filled at load).
+    #[serde(skip)]
+    pub default_expr: Option<Expr>,
     /// The expression of a computed field, parsed and checked (filled at load).
     #[serde(skip)]
     pub expr: Option<Expr>,
@@ -587,6 +593,12 @@ impl App {
         for (tname, t) in self.tables.iter_mut() {
             for (fname, f) in t.fields.iter_mut() {
                 let ctx = || format!("table '{tname}': field '{fname}'");
+                if let Some(d) = &f.default {
+                    if f.is_computed() {
+                        bail!("{}: a computed field has no default", ctx());
+                    }
+                    f.default_expr = Some(expr::parse(d).with_context(|| format!("{}: default", ctx()))?);
+                }
                 let sources = [f.compute.is_some(), f.lookup.is_some(), f.count.is_some(), f.sum.is_some()];
                 match sources.iter().filter(|x| **x).count() {
                     0 => continue,
@@ -649,12 +661,20 @@ impl App {
     fn check_exprs(&mut self) -> Result<()> {
         use crate::expr::{Checker, Type};
         let mut fields = vec![];
+        let mut defaults = vec![];
         let mut labels = vec![];
         let mut filters = vec![];
         {
             let mut checker = Checker::new(self);
             for (tname, t) in &self.tables {
                 for (fname, f) in &t.fields {
+                    if let Some(d) = &f.default_expr {
+                        let mut d = d.clone();
+                        checker
+                            .default_value(&mut d, tname, f)
+                            .with_context(|| format!("table '{tname}': field '{fname}': default"))?;
+                        defaults.push((tname.clone(), fname.clone(), d));
+                    }
                     if f.is_computed() {
                         let r = checker
                             .computed(tname, fname)
@@ -695,6 +715,9 @@ impl App {
                 field.values = Some(values);
             }
             field.expr = Some(e);
+        }
+        for (t, f, d) in defaults {
+            self.tables[&t].fields[&f].default_expr = Some(d);
         }
         for (t, e) in labels {
             self.tables[&t].label_expr = e;
@@ -1042,6 +1065,17 @@ mod tests {
                 "declared as date",
             ),
             ("      t: { fields: { b: bool } }", "", "only for computed"),
+            ("      t: { fields: { x: string, y: { type: string, default: $x } } }", "", "cannot read $x"),
+            ("      t: { fields: { y: { type: string, default: { format: \"#{id}\" } } } }", "", "cannot read {id}"),
+            (
+                "      t: { fields: { s: { type: enum, values: [a, b], default: c } } }",
+                "",
+                "'c' is not one of the values",
+            ),
+            ("      t: { fields: { n: { type: number, default: $today } } }", "", "expected a number, got a date"),
+            ("      t: { fields: { d: { type: date, default: 2026-13-01 } } }", "", "not a date"),
+            ("      t: { fields: { u: { type: url, default: \"javascript:x\" } } }", "", "only http and https"),
+            ("      t: { fields: { n: number, c: { compute: $n, default: 1 } } }", "", "has no default"),
             ("      t: { fields: { d: date, c: { compute: { lt: [$d, 3] } } } }", "", "'3' is not a date"),
             (BASE, "      v: { type: list, table: event, filter: $n }", "expected a condition"),
             (BASE, "      v: { type: list, table: event, filter: { n: { lt: x } } }", "'x' is not a number"),

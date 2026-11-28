@@ -148,6 +148,22 @@ names the rows pointing to a record through the relation, shown on that record
 year: { type: relation, table: year, reverse: Events of the year }
 ```
 
+**Defaults.** `default` gives a new row its first value: the create form
+starts with it (the user can change it), and a row created through the API or
+the seed without that field gets it. A field submitted empty stays empty. The
+value is a literal or an [expression](#expressions) that reads no field (the
+row does not exist yet), computed when the form opens or the row is created:
+
+```yaml
+status:   { type: enum, values: [todo, doing, done], default: todo }
+due:      { type: date, default: { add: [$today, 14] } }   # in two weeks
+created:  { type: datetime, default: $now }
+reporter: { type: relation, table: member, default: $me } # the logged-in user's row
+```
+
+A default must fit its field (an enum value, a date…): it is checked at
+startup like a submitted value.
+
 ### Expressions
 
 Computed fields, labels and view filters are **expressions**, written in YAML
@@ -167,6 +183,9 @@ real `$`):
 | `$parent`, `$project` | the linked row itself: its id in a comparison, its label in a text |
 | `$today`, `$now` | the current date, date and time |
 | `$me` | the row of the logged-in user (`me:` on the app) |
+
+Computed fields, labels and filters may use all of them; a field's `default`
+only the last three.
 
 **Keywords.** A node is a mapping with a single key; its arguments are a list
 (or a single value):

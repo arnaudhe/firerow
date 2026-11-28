@@ -131,6 +131,11 @@ pub(super) fn record_form(
     let t = &cfg.tables[table];
     let hidden_value = |v: Option<&str>| v.unwrap_or_default().to_string();
     let recursive = t.is_recursive(table);
+    // A new record starts with the default values (`default:`).
+    let defaults = match edit {
+        None => db::defaults(conn, cfg, table)?,
+        Some(_) => Default::default(),
+    };
 
     // In a recursive table, a record cannot move under itself (or below it:
     // checked when saving).
@@ -165,7 +170,7 @@ pub(super) fn record_form(
             inputs.push(html! { input type="hidden" name=(name) value=(hidden_value(v)); });
             continue;
         }
-        let current = edit.map(|e| &e.values[i]).filter(|v| **v != Value::Null);
+        let current = edit.map(|e| &e.values[i]).or_else(|| defaults.get(name)).filter(|v| **v != Value::Null);
         let focus = std::mem::replace(&mut first, false);
         let control = match (&f.table, f.kind) {
             (Some(target), _) => {

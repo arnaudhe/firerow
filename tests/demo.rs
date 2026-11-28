@@ -408,8 +408,9 @@ apps:
       task:
         fields:
           title: string
-          owner: { type: relation, table: member }
-          due: date
+          owner: { type: relation, table: member, default: $me }
+          due: { type: date, default: { add: [$today, 7] } }
+          state: { type: enum, values: [todo, done], default: todo }
           late: { compute: { lt: [$due, $today] } }
     views:
       mine: { type: list, table: task, filter: { eq: [$owner, $me] } }
@@ -434,6 +435,20 @@ work:
     }
     let page = demo.get("/a/work/v/late", Some(&user)).await.body;
     assert!(page.contains("Admin task") && !page.contains("User task"), "$today");
+    // A new task starts with the defaults: the user, in a week, to do.
+    let in_a_week = (chrono::Local::now().date_naive() + chrono::Duration::days(7)).format("%Y-%m-%d").to_string();
+    let page = demo.get("/a/work/v/mine", Some(&user)).await.body;
+    let form = &page[page.find("New record").expect("a create form")..];
+    assert!(form.contains(&format!(r#"value="{in_a_week}""#)), "due prefilled");
+    assert!(form.contains(r#"<option value="2" selected>Ugo</option>"#), "owner prefilled with $me");
+    assert!(form.contains(r#"<option value="todo" selected>"#), "state prefilled");
+    let created = demo.api("POST", "/api/work/task", Some(json!({ "fields": { "title": "By API" } })), Some(BOT)).await;
+    let created = created.json();
+    assert_eq!(
+        (created["fields"]["due"].as_str(), created["fields"]["state"].as_str()),
+        (Some(in_a_week.as_str()), Some("todo"))
+    );
+    assert_eq!(created["fields"]["owner"], Value::Null, "bot has no member row");
     // The API filters on computed fields too.
     let rows = demo.api("GET", "/api/work/task?late=true", None, Some(BOT)).await.json();
     assert_eq!(rows["total"], 1);

@@ -673,6 +673,27 @@ impl<'a> Checker<'a> {
         })
     }
 
+    /// Checks the default value of the stored field `f` of `table`: an
+    /// expression without fields (the row does not exist yet) of the
+    /// field's type; a literal is also checked like a submitted value.
+    pub fn default_value(&mut self, e: &mut Expr, table: &str, f: &Field) -> Result<()> {
+        if let Some(r) = row_reference(e) {
+            bail!("a default cannot read {r}: the row does not exist yet (use values, $today, $now or $me)");
+        }
+        let ty = Type::of_field(f);
+        if is_literal(e) {
+            literal_as(e, &ty)?;
+            let text = match &*e {
+                Expr::Text(t) => t.clone(),
+                Expr::Number(n) => number_text(*n),
+                _ => String::new(),
+            };
+            crate::db::parse_value(f.kind, &text).map_err(|m| anyhow!("'{text}': {m}"))?;
+            return Ok(());
+        }
+        self.expect(e, &ty, table)
+    }
+
     /// Type of an expression on a row of `table`. Literals take the type of
     /// what they are compared or combined with, and are checked against it.
     pub fn check(&mut self, e: &mut Expr, table: &str) -> Result<Type> {
@@ -904,6 +925,20 @@ impl<'a> Checker<'a> {
                 Ok(if matches!(op, Op::DateDiff | Op::DatetimeDiff) { Type::Number } else { date })
             }
         }
+    }
+}
+
+/// The first reference to the row (a field, a link, an aggregate), if any.
+fn row_reference(e: &Expr) -> Option<String> {
+    match e {
+        Expr::Ref(p) if !matches!(p.as_str(), "today" | "now" | "me") => Some(format!("${p}")),
+        Expr::Format(parts) => parts.iter().find_map(|p| match p {
+            Part::Ref(r) => Some(format!("{{{r}}}")),
+            Part::Text(_) => None,
+        }),
+        Expr::Agg(a) => Some(format!("the rows of '{}'", a.of)),
+        Expr::Call(_, args) | Expr::List(args) => args.iter().find_map(row_reference),
+        _ => None,
     }
 }
 
@@ -1353,6 +1388,14 @@ apps:
           who: { compute: { concat: [$assignee, " / ", $assignee.nick] } }
           mine: { compute: { eq: [$assignee, $me] } }
           link: { type: url, compute: "https://x.example/?q={title}" }
+      note:
+        fields:
+          text: { type: string, default: "(none)" }
+          status: { type: enum, values: [todo, done], default: todo }
+          due: { type: date, default: { add: [$today, 14] } }
+          at: { type: datetime, default: $now }
+          by: { type: relation, table: member, default: $me }
+          size: { type: number, default: 2.5 }
 "#;
 
     fn setup() -> (Connection, Config) {
@@ -1451,6 +1494,30 @@ apps:
         assert!(keys("{ eq: [$assignee, $me] }").is_empty());
         db::set_user(&conn, None).unwrap();
         assert!(keys("{ eq: [$assignee, $me] }").is_empty());
+    }
+
+    #[test]
+    fn defaults_fill_absent_fields() {
+        let (conn, cfg) = setup();
+        let a = &cfg.apps["t"];
+        let ann = db::insert(&conn, a, "member", None, &form(&[("name", "Ann"), ("login", "ann")])).unwrap();
+        db::set_user(&conn, Some("ann")).unwrap();
+        let d = db::defaults(&conn, a, "note").unwrap();
+        assert_eq!(db::show(&d["due"]), day(14));
+        assert_eq!(db::show(&d["by"]), ann.to_string());
+        // Absent fields take their default; a field submitted empty stays empty.
+        db::insert(&conn, a, "note", None, &form(&[("status", "done")])).unwrap();
+        db::insert(&conn, a, "note", None, &form(&[("text", ""), ("by", "")])).unwrap();
+        let n = rows(&conn, &cfg, "note", None);
+        assert_eq!(
+            [&n[0]["text"], &n[0]["status"], &n[0]["due"], &n[0]["by"], &n[0]["size"]],
+            ["(none)", "done", &day(14), &ann.to_string(), "2.5"]
+        );
+        assert!(n[0]["at"].starts_with(&day(0)), "{}", n[0]["at"]);
+        assert_eq!([&n[1]["text"], &n[1]["by"], &n[1]["status"]], ["", "", "todo"]);
+        // Without a logged-in user, $me is empty.
+        db::set_user(&conn, None).unwrap();
+        assert!(!db::defaults(&conn, a, "note").unwrap().contains_key("by"));
     }
 
     #[test]
