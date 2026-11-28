@@ -326,9 +326,7 @@ Pour `columns` et `tree`, `fields: { <table>: [champs…] }` choisit les champs
 affichés sous (ou à côté de) chaque ligne. Dans la vue colonnes, cliquer sur une ligne affiche ses enfants dans la colonne
 suivante ; dans la dernière colonne, cela ouvre directement sa fiche dans la
 modale. La flèche ↗ de chaque ligne (au survol) ouvre sa fiche, quelle que soit
-la colonne. Chaque colonne
-a un bouton de réglage pour activer ou masquer des champs ; ce choix est
-mémorisé dans le navigateur. Les colonnes affichent aussi le nombre d'éléments
+la colonne. Les colonnes affichent aussi le nombre d'éléments
 enfants de chaque ligne et un champ de filtre.
 
 Chaque étape de `path` est liée à la précédente soit par `parent`, soit par

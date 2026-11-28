@@ -288,19 +288,6 @@ table.data th { font-size:.8rem; text-transform:uppercase; letter-spacing:.03em;
 .pill { display:inline-block; min-width:1.4rem; text-align:center; font-size:.72rem; font-weight:600;
         padding:.05rem .4rem; border-radius:999px; background:var(--bg); color:var(--muted);
         border:1px solid var(--line); margin-left:.4rem; vertical-align:1px; }
-details.fieldmenu > summary { list-style:none; cursor:pointer; color:var(--muted); padding:.15rem;
-        border-radius:6px; display:flex; }
-details.fieldmenu > summary::-webkit-details-marker { display:none; }
-details.fieldmenu > summary:hover, details.fieldmenu[open] > summary { color:var(--accent); background:var(--accent-bg); }
-.col-head:has(details[open]) { flex-wrap:wrap; }
-details.fieldmenu[open] { flex-basis:100%; display:flex; flex-direction:column; align-items:flex-end; }
-.chips { display:flex; flex-wrap:wrap; gap:.3rem; padding-top:.5rem; width:100%; }
-.chip { cursor:pointer; user-select:none; }
-.chip input { position:absolute; opacity:0; pointer-events:none; }
-.chip span { display:inline-block; font-size:.78rem; padding:.15rem .55rem; border-radius:999px;
-             border:1px solid var(--line); color:var(--muted); }
-.chip input:checked + span { background:var(--accent-bg); border-color:var(--accent); color:var(--accent); }
-.chip input:focus-visible + span { outline:2px solid var(--accent); }
 input.filter { width:calc(100% - 1.2rem); margin:.6rem .6rem 0; padding:.35rem .6rem; font-size:.88rem; }
 ul.items { list-style:none; margin:0; padding:.4rem; display:grid; gap:2px; }
 li.item { display:flex; align-items:flex-start; border-radius:8px; border-left:3px solid transparent; }
@@ -319,7 +306,7 @@ a.card-item:focus-visible, a.open:focus-visible { outline:2px solid var(--accent
 .item-label { flex:1; font-weight:550; min-width:0; overflow-wrap:anywhere; }
 .chev { color:var(--muted); font-size:1.1rem; line-height:1; }
 .item-meta { display:flex; flex-wrap:wrap; gap:.2rem .7rem; font-size:.8rem; color:var(--muted); }
-.item-meta:has(.meta:not([hidden])) { margin-top:.25rem; }
+.item-meta:not(:empty) { margin-top:.25rem; }
 .meta .k { opacity:.75; margin-right:.25rem; }
 .meta .k::after { content:":"; }
 .badge { display:inline-block; font-size:.75rem; font-weight:600; padding:.05rem .5rem; border-radius:999px;
@@ -510,27 +497,11 @@ const ICON_PLUS: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill=
 
 const ICON_OPEN: &str = r#"<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>"#;
 
-const ICON_SLIDERS: &str = r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>"#;
 
-/// Columns view: field chips (remembered per browser) and the filter box.
+/// Columns and split lists: the filter box.
 const JS: &str = r#"
 function initColumns(root) {
-root.querySelectorAll('.col[data-key]').forEach(col => {
-  const key = 'firerow:fields:' + col.dataset.key;
-  const boxes = [...col.querySelectorAll('.chips input')];
-  const apply = () => {
-    const on = new Set(boxes.filter(b => b.checked).map(b => b.value));
-    col.querySelectorAll('.meta[data-f]').forEach(e => { e.hidden = !on.has(e.dataset.f); });
-  };
-  try {
-    const saved = JSON.parse(localStorage.getItem(key));
-    if (Array.isArray(saved)) boxes.forEach(b => { b.checked = saved.includes(b.value); });
-  } catch (e) {}
-  boxes.forEach(b => b.addEventListener('change', () => {
-    apply();
-    try { localStorage.setItem(key, JSON.stringify(boxes.filter(x => x.checked).map(x => x.value))); } catch (e) {}
-  }));
-  apply();
+root.querySelectorAll('.col').forEach(col => {
   const filter = col.querySelector('input.filter');
   if (filter) filter.addEventListener('input', () => {
     const q = filter.value.trim().toLowerCase();
@@ -1963,7 +1934,6 @@ fn columns_view(
         let (title, via) = step_label(cfg, &c.step);
         let has_next = next.is_some();
         rendered.push(item_column(cfg, conn, ItemColumn {
-            key: format!("{}:{view}:{table}", cfg.name),
             title,
             via,
             table,
@@ -1990,8 +1960,6 @@ fn columns_view(
 
 /// A column of items (columns and split views).
 struct ItemColumn<'a> {
-    /// Key under which the viewer's field choice is remembered.
-    key: String,
     title: String,
     via: Option<String>,
     table: &'a str,
@@ -2014,23 +1982,12 @@ fn item_column(cfg: &App, conn: &Connection, c: ItemColumn) -> Result<Markup, Ap
     let rels = db::relation_labels(conn, cfg, table)?;
     let shown = &c.shown;
     Ok(html! {
-        div.col data-key=(c.key) {
+        div.col {
             div.col-head {
                 div {
                     span.col-title { (c.title) }
                     span.pill { (c.rows.len()) }
                     @if let Some(v) = &c.via { div.col-via { "via " (v) } }
-                }
-                details.fieldmenu {
-                    summary title="Fields to show" { (PreEscaped(ICON_SLIDERS)) }
-                    div.chips {
-                        @for (name, def) in &t.fields {
-                            label.chip {
-                                input type="checkbox" value=(name) checked[shown.contains(&name)];
-                                span { (def.field().label.unwrap_or_else(|| name.clone())) }
-                            }
-                        }
-                    }
                 }
             }
             input.filter type="search" placeholder="Filter…" aria-label="Filter";
@@ -2045,10 +2002,11 @@ fn item_column(cfg: &App, conn: &Connection, c: ItemColumn) -> Result<Markup, Ap
                                 @if c.chevron { span.chev { "›" } }
                             }
                             div.item-meta {
-                                @for (fi, (name, def)) in t.fields.iter().enumerate() {
+                                // The configured fields, in their order.
+                                @for (fi, name, def) in shown.iter().filter_map(|n| t.fields.get_full(n.as_str())) {
                                     @if r.values[fi] != rusqlite::types::Value::Null {
                                         @let f = def.field();
-                                        span.meta data-f=(name) hidden[!shown.contains(&name)] {
+                                        span.meta {
                                             @if f.kind != FieldType::Enum {
                                                 span.k { (f.label.unwrap_or_else(|| name.clone())) }
                                             }
@@ -2095,7 +2053,6 @@ fn split_view(
         .or_else(|| rows.first().map(|r| r.id));
     let here = view_url(&base_url, g.as_deref(), selected);
     let list = item_column(cfg, conn, ItemColumn {
-        key: format!("{}:{view}:{table}", cfg.name),
         title: cfg.table_label(table).to_string(),
         via: None,
         table,
