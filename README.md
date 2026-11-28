@@ -330,6 +330,7 @@ app behind HTTPS in production.
 cargo test          # config validation, schema, cascades, computed fields, labels, security helpers
 cargo clippy        # no warnings expected
 cargo fmt           # rustfmt.toml: 120 columns
+scripts/smoke.sh    # end-to-end: every demo page and action, access rights, redirects
 cargo run -- --help
 ```
 
