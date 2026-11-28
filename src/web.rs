@@ -25,6 +25,26 @@ pub struct AppState {
     pub sessions: Sessions,
 }
 
+/// An app as seen by the current user: `write` is false for read-only users,
+/// whose pages show no create / edit / delete / link buttons.
+pub struct Ctx<'a> {
+    app: &'a App,
+    write: bool,
+}
+
+impl std::ops::Deref for Ctx<'_> {
+    type Target = App;
+    fn deref(&self) -> &App {
+        self.app
+    }
+}
+
+impl<'a> Ctx<'a> {
+    fn new(root: &Config, app: &'a App, viewer: &Viewer) -> Self {
+        Ctx { app, write: root.can_write(app, viewer.0.as_deref()) }
+    }
+}
+
 /// The logged-in user of the current request (None when auth is disabled).
 #[derive(Clone)]
 struct Viewer(Option<String>);
@@ -65,6 +85,12 @@ async fn require_auth(State(st): St, mut req: Request, next: Next) -> Response {
     }
     if let Some(app) = path.strip_prefix("/a/").and_then(|r| r.split('/').next()) {
         if let Some(app) = st.cfg.apps.get(app) {
+            // Read-only users may look, not change (every change is a POST under /a/<app>/).
+            if req.method() == axum::http::Method::POST && st.cfg.can_access(app, user.as_deref())
+                && !st.cfg.can_write(app, user.as_deref())
+            {
+                return (StatusCode::FORBIDDEN, "Read-only access: changes are not allowed.").into_response();
+            }
             if !st.cfg.can_access(app, user.as_deref()) {
                 let body = html! {
                     h1 { "Access denied" }
@@ -337,6 +363,9 @@ fn layout(
                 }
                 @if let Some(app) = app {
                     nav.views {
+                        @if !root.can_write(app, viewer.0.as_deref()) {
+                            span.readonly title="You can look at the data, not change it" { "Read only" }
+                        }
                         a.active[active == Some("")] href=(app.base) { "Overview" }
                         @for (name, view) in &app.views {
                             a.active[active == Some(name.as_str())] href={ (app.base) "/v/" (name) } {
@@ -393,7 +422,7 @@ fn input_type(kind: FieldType) -> &'static str {
 
 /// Drop-down listing every row of `target`.
 fn row_select(
-    cfg: &App,
+    cfg: &Ctx,
     conn: &Connection,
     name: &str,
     target: &str,
@@ -458,7 +487,7 @@ fn modal_form(m: ModalForm) -> Markup {
 }
 
 fn create_form(
-    cfg: &App,
+    cfg: &Ctx,
     conn: &Connection,
     table: &str,
     fixed: &Fixed,
@@ -479,7 +508,7 @@ fn input_value(kind: FieldType, v: &rusqlite::types::Value) -> String {
 
 /// Create form (`edit = None`) or edit form of `edit`, behind a button.
 fn record_form(
-    cfg: &App,
+    cfg: &Ctx,
     conn: &Connection,
     table: &str,
     fixed: &Fixed,
@@ -487,6 +516,9 @@ fn record_form(
     edit: Option<&Row>,
 ) -> Result<Markup, AppError> {
     use rusqlite::types::Value;
+    if !cfg.write {
+        return Ok(html! {}); // read-only user
+    }
     let t = &cfg.tables[table];
     let hidden_value = |v: Option<i64>| v.map(|v| v.to_string()).unwrap_or_default();
     let recursive = t.is_recursive(table);
@@ -580,7 +612,10 @@ fn record_form(
 }
 
 /// Delete button and confirmation, listing what goes with the record.
-fn delete_form(cfg: &App, conn: &Connection, table: &str, row: &Row, after: &str) -> Result<Markup, AppError> {
+fn delete_form(cfg: &Ctx, conn: &Connection, table: &str, row: &Row, after: &str) -> Result<Markup, AppError> {
+    if !cfg.write {
+        return Ok(html! {});
+    }
     let plan = db::delete_plan(conn, cfg, table, row.id)?;
     let label = db::label(&cfg.tables[table], row);
     let also: Vec<(String, usize)> = plan
@@ -626,7 +661,10 @@ fn delete_form(cfg: &App, conn: &Connection, table: &str, row: &Row, after: &str
 }
 
 /// Link button: attach an existing row of `table` to the record `to` through `col`.
-fn link_form(cfg: &App, conn: &Connection, table: &str, col: &str, to: i64, here: &str) -> Result<Markup, AppError> {
+fn link_form(cfg: &Ctx, conn: &Connection, table: &str, col: &str, to: i64, here: &str) -> Result<Markup, AppError> {
+    if !cfg.write {
+        return Ok(html! {});
+    }
     let t = &cfg.tables[table];
     let rows = db::fetch(conn, cfg, table, Filter::All, None)?;
     // Already linked rows, and (recursive parent) the record and its ancestors, are left out.
@@ -820,7 +858,7 @@ fn badge(label: &str, color: &str) -> Markup {
 
 /// A field value: enums as colored badges, relations as the referenced row
 /// label (a link when `link` is set), datetimes without seconds.
-fn value(cfg: &App, table: &str, row: &Row, i: usize, rels: &RelLabels, link: bool) -> Markup {
+fn value(cfg: &Ctx, table: &str, row: &Row, i: usize, rels: &RelLabels, link: bool) -> Markup {
     use rusqlite::types::Value;
     let v = &row.values[i];
     let f = cfg.tables[table].fields[i].field();
@@ -860,12 +898,12 @@ fn value(cfg: &App, table: &str, row: &Row, i: usize, rels: &RelLabels, link: bo
     }
 }
 
-fn cell(cfg: &App, table: &str, row: &Row, i: usize, rels: &RelLabels) -> Markup {
+fn cell(cfg: &Ctx, table: &str, row: &Row, i: usize, rels: &RelLabels) -> Markup {
     value(cfg, table, row, i, rels, true)
 }
 
 /// Fields of one record as a grid of label / value pairs (no table, no background).
-fn record_fields(cfg: &App, conn: &Connection, table: &str, row: &Row) -> Result<Markup, AppError> {
+fn record_fields(cfg: &Ctx, conn: &Connection, table: &str, row: &Row) -> Result<Markup, AppError> {
     let t = &cfg.tables[table];
     let rels = db::relation_labels(conn, cfg, table)?;
     let parent = match (&t.parent, row.parent_id) {
@@ -950,7 +988,7 @@ fn table_columns(t: &crate::config::Table, columns: Option<&[String]>, hide: Opt
 /// `hide` is the link column not to show (the record the rows belong to).
 #[allow(clippy::too_many_arguments)]
 fn table_card(
-    cfg: &App,
+    cfg: &Ctx,
     conn: &Connection,
     table: &str,
     title: Option<Markup>,
@@ -962,6 +1000,7 @@ fn table_card(
     unlink: Option<(&str, &str)>,
 ) -> Result<Markup, AppError> {
     let t = &cfg.tables[table];
+    let unlink = unlink.filter(|_| cfg.write);
     let rels = db::relation_labels(conn, cfg, table)?;
     let skip = label_fields(t);
     let field_name = |i: usize| t.fields.get_index(i).unwrap().0.as_str();
@@ -1090,7 +1129,7 @@ async fn home(State(st): St, Extension(viewer): Extension<Viewer>) -> Page {
 
 /// Overview of an app: what it holds, its views and its tables.
 async fn app_home(State(st): St, Extension(viewer): Extension<Viewer>, Path(app): Path<String>) -> Page {
-    let cfg = app_or_404!(st, app);
+    let cfg = &Ctx::new(&st.cfg, app_or_404!(st, app), &viewer);
     let conn = st.conn.lock().unwrap();
     let counts: Vec<(&str, i64)> = cfg
         .tables
@@ -1198,7 +1237,7 @@ fn format_count(n: i64) -> String {
 }
 
 /// What a view shows, in a few words.
-fn view_summary(cfg: &App, k: &ViewKind) -> String {
+fn view_summary(cfg: &Ctx, k: &ViewKind) -> String {
     let path = |p: &[String]| match cfg.resolve_path(p) {
         Ok(steps) => {
             let mut names: Vec<String> = steps
@@ -1255,7 +1294,7 @@ async fn view_page(
     Query(q): Query<PageQuery>,
     uri: Uri,
 ) -> Page {
-    let cfg = app_or_404!(st, app);
+    let cfg = &Ctx::new(&st.cfg, app_or_404!(st, app), &viewer);
     let Some(view) = cfg.views.get(&name) else { return not_found("view") };
     let here = return_url(&uri);
     let conn = st.conn.lock().unwrap();
@@ -1295,7 +1334,7 @@ async fn table_page(
     Query(q): Query<PageQuery>,
     uri: Uri,
 ) -> Page {
-    let cfg = app_or_404!(st, app);
+    let cfg = &Ctx::new(&st.cfg, app_or_404!(st, app), &viewer);
     if !cfg.tables.contains_key(&table) {
         return not_found("table");
     }
@@ -1309,7 +1348,7 @@ async fn table_page(
 /// Flat table of rows.
 #[allow(clippy::too_many_arguments)]
 fn list_view(
-    cfg: &App,
+    cfg: &Ctx,
     conn: &Connection,
     view: Option<&str>,
     table: &str,
@@ -1364,7 +1403,7 @@ struct Grouped {
 
 impl Grouped {
     fn new(
-        cfg: &App,
+        cfg: &Ctx,
         conn: &Connection,
         table: &str,
         field: Option<&str>,
@@ -1478,7 +1517,7 @@ fn plain_text(m: &Markup) -> String {
 }
 
 /// Step at depth `i` of a path, following the recursion of the last step past its end.
-fn step_at(cfg: &App, steps: &[Step], i: usize) -> Option<Step> {
+fn step_at(cfg: &Ctx, steps: &[Step], i: usize) -> Option<Step> {
     if let Some(s) = steps.get(i) {
         return Some(s.clone());
     }
@@ -1504,7 +1543,7 @@ fn under(step: &Step, id: i64) -> (Filter<'_>, Fixed) {
 /// Name of the rows of a step: the table label for the first step, else the
 /// name of the link it follows (children / reverse relation name), with a
 /// "via <field>" note for relations without a name.
-fn step_label(cfg: &App, step: &Step) -> (String, Option<String>) {
+fn step_label(cfg: &Ctx, step: &Step) -> (String, Option<String>) {
     match step.link.as_deref() {
         None => (cfg.table_label(&step.table).to_string(), None),
         Some(col) => cfg.link_label(&step.table, col),
@@ -1513,7 +1552,7 @@ fn step_label(cfg: &App, step: &Step) -> (String, Option<String>) {
 
 /// Miller columns.
 fn columns_view(
-    cfg: &App,
+    cfg: &Ctx,
     conn: &Connection,
     view: &str,
     steps: &[Step],
@@ -1610,7 +1649,7 @@ struct ItemColumn<'a> {
     form: Markup,
 }
 
-fn item_column(cfg: &App, conn: &Connection, c: ItemColumn) -> Result<Markup, AppError> {
+fn item_column(cfg: &Ctx, conn: &Connection, c: ItemColumn) -> Result<Markup, AppError> {
     let table = c.table;
     let t = &cfg.tables[table];
     let rels = db::relation_labels(conn, cfg, table)?;
@@ -1674,7 +1713,7 @@ fn item_column(cfg: &App, conn: &Connection, c: ItemColumn) -> Result<Markup, Ap
 
 /// Master / detail: every row of a table on the left, the selected record on the right.
 fn split_view(
-    cfg: &App,
+    cfg: &Ctx,
     conn: &Connection,
     view: &str,
     table: &str,
@@ -1723,7 +1762,7 @@ fn split_view(
 
 /// Nested tree.
 fn tree_view(
-    cfg: &App,
+    cfg: &Ctx,
     conn: &Connection,
     steps: &[Step],
     fields: &IndexMap<String, Vec<String>>,
@@ -1741,7 +1780,7 @@ fn tree_view(
 }
 
 fn tree_level(
-    cfg: &App,
+    cfg: &Ctx,
     conn: &Connection,
     steps: &[Step],
     fields: &IndexMap<String, Vec<String>>,
@@ -1788,7 +1827,7 @@ fn tree_level(
 /// one table per link (children and rows pointing to it through a relation).
 /// `after_delete` is where to go once the record is deleted.
 fn record_body(
-    cfg: &App,
+    cfg: &Ctx,
     conn: &Connection,
     table: &str,
     row: &Row,
@@ -1862,7 +1901,7 @@ async fn record_page(
     Query(q): Query<PageQuery>,
     uri: Uri,
 ) -> Page {
-    let cfg = app_or_404!(st, app);
+    let cfg = &Ctx::new(&st.cfg, app_or_404!(st, app), &viewer);
     if !cfg.tables.contains_key(&table) {
         return not_found("table");
     }

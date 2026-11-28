@@ -103,7 +103,7 @@ their links).
 | `title`, `description` | shown in the tabs and on the overview |
 | `color` | accent color: `blue`, `green`, `orange`, `purple`, `red`, `teal`, `pink`, `yellow`, `gray` (each with a dark-mode variant) or `#rrggbb` |
 | `theme` | overrides the global `theme` |
-| `users` | accounts allowed in the app (default: all) |
+| `users` | accounts allowed in the app (default: all, read-write): `[alice, bob]`, or `{ alice: write, bob: read }` |
 
 ### Tables and fields
 
@@ -294,8 +294,10 @@ the file and list it in `CSS` (`src/web.rs`) and `THEMES` (`src/config.rs`).
 ```yaml
 users:
   admin: { password: "$argon2id$v=19$m=19456,t=2,p=1$…" }
+  guest: { password: "$argon2id$v=19$m=19456,t=2,p=1$…" }
 apps:
-  org: { users: [admin], … }
+  org:  { users: { admin: write, guest: read }, … }
+  hr:   { users: [admin], … }      # a list means read-write
 ```
 
 Passwords are salted **Argon2id** hashes (PHC strings) made with:
@@ -305,7 +307,10 @@ cargo run -- hash-password                    # asks twice, prints the hash
 echo 'secret' | firerow hash-password          # or from stdin
 ```
 
-Users only see the apps they may use; others answer 403. Without `users`,
+Users only see the apps they may use; others answer 403. **Read-only** users
+see everything but get no Create, Edit, Delete, Link or unlink buttons (a
+"Read only" badge shows in the views bar), and the server refuses their
+changes with 403. Without `users`,
 authentication is disabled (with a warning). Sessions are kept in memory (a
 restart logs everyone out) in an `HttpOnly`, `SameSite=Lax` cookie; serve the
 app behind HTTPS in production.

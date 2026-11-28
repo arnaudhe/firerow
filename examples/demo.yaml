@@ -27,7 +27,7 @@ apps:
     title: Organisation
     description: Venues, their events over the years, and the people who run them.
     color: blue                 # accent color: blue, green, orange, purple, red, teal, pink, yellow, gray or #hex
-    users: [admin, user]        # users allowed in this app
+    users: { admin: write, user: read }   # allowed users: write (create, edit, delete, link) or read
     tables:
       site:
         label: Sites

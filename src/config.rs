@@ -50,8 +50,9 @@ pub struct App {
     pub color: Option<String>,
     /// Theme of the app's pages (default: the global `theme`).
     pub theme: Option<String>,
-    /// Users allowed to use this app (all logged-in users when omitted).
-    pub users: Option<Vec<String>>,
+    /// Users allowed to use this app (all logged-in users when omitted):
+    /// `[alice, bob]` (read and write) or `{ alice: write, bob: read }`.
+    pub users: Option<AppUsers>,
     pub tables: IndexMap<String, Table>,
     #[serde(default)]
     pub views: IndexMap<String, View>,
@@ -552,6 +553,40 @@ fn default_depth() -> usize {
     10
 }
 
+/// Who may use an app.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum AppUsers {
+    /// Read and write.
+    List(Vec<String>),
+    Map(IndexMap<String, Access>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Access {
+    /// See everything, change nothing.
+    Read,
+    /// Create, edit, delete, link.
+    Write,
+}
+
+impl AppUsers {
+    pub fn access(&self, user: &str) -> Option<Access> {
+        match self {
+            AppUsers::List(l) => l.iter().any(|u| u == user).then_some(Access::Write),
+            AppUsers::Map(m) => m.get(user).copied(),
+        }
+    }
+
+    pub fn names(&self) -> Vec<&str> {
+        match self {
+            AppUsers::List(l) => l.iter().map(String::as_str).collect(),
+            AppUsers::Map(m) => m.keys().map(String::as_str).collect(),
+        }
+    }
+}
+
 /// Available themes (`src/assets/themes/<name>.css`, `default` = base styles only).
 pub const THEMES: &[&str] = &["default", "geek", "classy", "soft"];
 
@@ -631,7 +666,7 @@ impl Config {
             }
             app.resolve_derived().with_context(|| format!("app '{name}'"))?;
             app.validate().with_context(|| format!("app '{name}'"))?;
-            for u in app.users.iter().flatten() {
+            for u in app.users.iter().flat_map(AppUsers::names) {
                 if !cfg.users.contains_key(u) {
                     bail!("app '{name}': unknown user '{u}' (declare it in 'users')");
                 }
@@ -657,11 +692,24 @@ impl Config {
         if !self.auth_enabled() {
             return true;
         }
-        match (user, &app.users) {
-            (None, _) => false,
-            (Some(_), None) => true,
-            (Some(u), Some(list)) => list.iter().any(|x| x == u),
+        self.access(app, user).is_some()
+    }
+
+    /// Access of `user` (None = not logged in) to `app`; None = no access.
+    /// Without authentication, everyone may write.
+    pub fn access(&self, app: &App, user: Option<&str>) -> Option<Access> {
+        if !self.auth_enabled() {
+            return Some(Access::Write);
         }
+        match (user, &app.users) {
+            (None, _) => None,
+            (Some(_), None) => Some(Access::Write),
+            (Some(u), Some(users)) => users.access(u),
+        }
+    }
+
+    pub fn can_write(&self, app: &App, user: Option<&str>) -> bool {
+        self.access(app, user) == Some(Access::Write)
     }
 }
 
