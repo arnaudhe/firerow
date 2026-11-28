@@ -176,6 +176,11 @@ pub fn parse(v: &Yaml) -> Result<Expr> {
         Yaml::Mapping(m) => {
             let mut entries = m.iter();
             let (Some((k, arg)), None) = (entries.next(), entries.next()) else {
+                if m.contains_key("of") {
+                    bail!(
+                        "{{ of: …, where: … }} is what count, sum, mean, min or max take: {{ count: {{ of: …, where: … }} }}"
+                    );
+                }
                 bail!("an expression is a mapping with a single keyword, e.g. {{ add: [$a, $b] }}");
             };
             let Some(k) = k.as_str() else { bail!("a keyword must be text") };
@@ -1326,6 +1331,7 @@ mod tests {
             ("{ sum: event }", "<table>.<field>"),
             ("{ sum: { of: event } }", "missing 'value'"),
             ("{ count: { of: event, value: $x } }", "unknown key"),
+            ("{ empty: { of: event, where: $x } }", "{ count: { of: …, where: … } }"),
         ] {
             let e = format!("{:#}", parse(&y(src)).unwrap_err());
             assert!(e.contains(want), "{src}: want '{want}' in: {e}");
