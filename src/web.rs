@@ -997,7 +997,8 @@ fn table_card(
     hide: Option<&str>,
     sort: Option<(&str, bool)>,
     form: Markup,
-    unlink: Option<(&str, &str)>,
+    // (link column, return url, label of the record the rows are linked to)
+    unlink: Option<(&str, &str, &str)>,
 ) -> Result<Markup, AppError> {
     let t = &cfg.tables[table];
     let unlink = unlink.filter(|_| cfg.write);
@@ -1078,12 +1079,13 @@ fn table_card(
                                             Col::Field(i) => td.num[is_num(*i)] { (cell(cfg, table, r, *i, &rels)) },
                                         }
                                     }
-                                    @if let Some((col, back)) = unlink {
+                                    @if let Some((col, back, from)) = unlink {
                                         td.act {
                                             form.unlink method="post" action={ (cfg.base) "/unlink/" (table) "/" (r.id) } {
                                                 input type="hidden" name="_col" value=(col);
                                                 input type="hidden" name="_return" value=(back);
-                                                button.unlink type="submit" title="Unlink" aria-label="Unlink" { (PreEscaped(ICON_UNLINK)) }
+                                                @let tip = format!("Unlink from {from}");
+                                                button.unlink type="submit" title=(tip) aria-label=(tip) { (PreEscaped(ICON_UNLINK)) }
                                             }
                                         }
                                     }
@@ -1848,6 +1850,7 @@ fn record_body(
     crumbs.reverse();
 
     // (table, link column): children, then rows pointing here through a relation.
+    let record_label = db::label(&cfg.tables[table], row);
     let mut links: Vec<(&str, &str)> = cfg.children_of(table).map(|c| (c, "parent_id")).collect();
     links.extend(cfg.relations_to(table));
     let mut sections = vec![];
@@ -1868,7 +1871,7 @@ fn record_body(
             @if let Some(l) = link { (l) }
             (create_form(cfg, conn, child, &fixed, here)?)
         };
-        let unlink = db::link_optional(cfg, child, col).then_some((col, here));
+        let unlink = db::link_optional(cfg, child, col).then_some((col, here, record_label.as_str()));
         sections.push(table_card(cfg, conn, child, Some(title), &kids, None, Some(col), None, actions, unlink)?);
     }
 

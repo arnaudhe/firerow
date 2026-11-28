@@ -245,10 +245,11 @@ button.tool-btn:focus-visible { outline:2px solid var(--accent); outline-offset:
 .impact-title { font-size:.72rem; font-weight:650; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin-bottom:.3rem; }
 .impact ul { margin:0; padding-left:1.1rem; }
 table.grid th.act, table.grid td.act { width:1%; padding:.2rem .6rem .2rem 0; text-align:right; cursor:default; }
-button.unlink { background:none; border:0; color:var(--muted); padding:.3rem; border-radius:var(--radius-sm); display:inline-flex; opacity:0; }
+/* always there (discreet), clearer on the row's hover */
+button.unlink { background:none; border:0; color:var(--muted); padding:.3rem; border-radius:var(--radius-sm); display:inline-flex; opacity:.35; }
 table.grid tbody tr:hover button.unlink, button.unlink:focus-visible { opacity:1; }
 button.unlink:hover { color:var(--err); background:color-mix(in srgb, var(--err) 10%, var(--card)); }
-@media (hover: none) { button.unlink { opacity:.7; } }
+@media (hover: none) { button.unlink { opacity:.75; } }
 /* overview */
 .ov-hero { padding:.4rem 0 1.4rem; border-bottom:1px solid var(--line); margin-bottom:1.6rem; }
 .ov-eyebrow { font-size:.75rem; font-weight:650; text-transform:uppercase; letter-spacing:.06em; color:var(--accent); }
