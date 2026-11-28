@@ -24,8 +24,8 @@ async fn main() -> Result<()> {
     let path: PathBuf = arg.map(PathBuf::from).unwrap_or_else(|| "firerow.yaml".into());
     let cfg = config::Config::load(&path)?;
 
-    let conn = rusqlite::Connection::open(&cfg.database)
-        .with_context(|| format!("cannot open database {}", cfg.database))?;
+    let conn =
+        rusqlite::Connection::open(&cfg.database).with_context(|| format!("cannot open database {}", cfg.database))?;
     for app in cfg.apps.values() {
         db::sync_schema(&conn, app).with_context(|| format!("app '{}'", app.name))?;
     }
@@ -39,9 +39,7 @@ async fn main() -> Result<()> {
         println!("warning: no users defined, authentication is disabled");
     }
     let state = Arc::new(web::AppState { cfg, conn: Mutex::new(conn), sessions: Default::default() });
-    let listener = tokio::net::TcpListener::bind(&addr)
-        .await
-        .with_context(|| format!("cannot listen on {addr}"))?;
+    let listener = tokio::net::TcpListener::bind(&addr).await.with_context(|| format!("cannot listen on {addr}"))?;
     axum::serve(listener, web::router(state)).await?;
     Ok(())
 }

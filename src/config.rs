@@ -114,11 +114,7 @@ pub struct Table {
 #[serde(untagged)]
 enum ParentDef {
     Table(String),
-    Full {
-        table: String,
-        label: Option<String>,
-        children: Option<String>,
-    },
+    Full { table: String, label: Option<String>, children: Option<String> },
 }
 
 impl Table {
@@ -145,7 +141,9 @@ fn deserialize_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<IndexMap
     raw.into_iter()
         .map(|(name, v)| {
             let field = match v {
-                serde_yaml::Value::String(_) => FieldType::deserialize(v).map(|kind| Field { kind, ..Field::default() }),
+                serde_yaml::Value::String(_) => {
+                    FieldType::deserialize(v).map(|kind| Field { kind, ..Field::default() })
+                }
                 v => Field::deserialize(v),
             };
             field.map(|f| (name.clone(), f)).map_err(|e| D::Error::custom(format!("field '{name}': {e}")))
@@ -271,11 +269,17 @@ impl Computed {
         match self {
             Computed::Format(parts) => parts
                 .iter()
-                .filter_map(|p| match p { Part::Field(f) => Some(f.as_str()), _ => None })
+                .filter_map(|p| match p {
+                    Part::Field(f) => Some(f.as_str()),
+                    _ => None,
+                })
                 .collect(),
             Computed::Formula(a, b) => std::iter::once(a)
                 .chain(b.iter().map(|(_, o)| o))
-                .filter_map(|o| match o { Operand::Field(f) => Some(f.as_str()), _ => None })
+                .filter_map(|o| match o {
+                    Operand::Field(f) => Some(f.as_str()),
+                    _ => None,
+                })
                 .collect(),
         }
     }
@@ -302,11 +306,7 @@ impl Field {
 #[serde(untagged)]
 pub enum EnumValue {
     Short(String),
-    Full {
-        value: String,
-        label: Option<String>,
-        color: Option<String>,
-    },
+    Full { value: String, label: Option<String>, color: Option<String> },
 }
 
 /// Colors usable for enum values (any other value must be `#rgb` / `#rrggbb`).
@@ -501,7 +501,8 @@ impl RowOptions {
                         _ => bail!("filter on '{field}': values must be scalars"),
                     })
                     .collect::<Result<Vec<_>>>()?;
-                if count.is_some() && values.iter().any(|v| v.as_deref().and_then(|v| v.parse::<i64>().ok()).is_none()) {
+                if count.is_some() && values.iter().any(|v| v.as_deref().and_then(|v| v.parse::<i64>().ok()).is_none())
+                {
                     bail!("filter on '{field}': counts must be whole numbers");
                 }
                 Ok(Condition { field: field.clone(), count, values, negate })
@@ -596,19 +597,15 @@ fn check_ident(kind: &str, s: &str) -> Result<()> {
 impl Table {
     /// Relation fields of this table pointing to `target`.
     pub fn relations_to<'a>(&'a self, target: &'a str) -> impl Iterator<Item = &'a str> + 'a {
-        self.fields
-            .iter()
-            .filter(move |(_, d)| d.table.as_deref() == Some(target))
-            .map(|(n, _)| n.as_str())
+        self.fields.iter().filter(move |(_, d)| d.table.as_deref() == Some(target)).map(|(n, _)| n.as_str())
     }
 }
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
-        let text = std::fs::read_to_string(path)
-            .with_context(|| format!("cannot read config {}", path.display()))?;
-        let mut cfg: Config = serde_yaml::from_str(&text)
-            .with_context(|| format!("invalid config {}", path.display()))?;
+        let text = std::fs::read_to_string(path).with_context(|| format!("cannot read config {}", path.display()))?;
+        let mut cfg: Config =
+            serde_yaml::from_str(&text).with_context(|| format!("invalid config {}", path.display()))?;
         // Relative paths are relative to the config file.
         let dir = path.parent().unwrap_or(Path::new(""));
         for p in std::iter::once(&mut cfg.database).chain(cfg.seed.as_mut()) {
@@ -644,6 +641,7 @@ impl Config {
             for t in app.tables.values_mut() {
                 t.resolve_parent();
             }
+            app.check_structure().with_context(|| format!("app '{name}'"))?;
             app.resolve_derived().with_context(|| format!("app '{name}'"))?;
             app.validate().with_context(|| format!("app '{name}'"))?;
             for u in app.users.iter().flat_map(AppUsers::names) {
@@ -699,8 +697,7 @@ impl App {
     fn resolve_derived(&mut self) -> Result<()> {
         let mut resolved = vec![];
         for (tname, t) in &self.tables {
-            for (fname, def) in &t.fields {
-                let f = def;
+            for (fname, f) in &t.fields {
                 let ctx = || format!("table '{tname}': field '{fname}'");
                 let kinds = [f.lookup.is_some(), f.count.is_some(), f.sum.is_some()].iter().filter(|x| **x).count();
                 if kinds == 0 {
@@ -714,13 +711,13 @@ impl App {
                 }
                 let derived = match (&f.lookup, &f.count, &f.sum) {
                     (Some(l), _, _) => {
-                        let (link, field) = l.split_once('.').ok_or_else(|| anyhow!("{}: write 'lookup: <link>.<field>'", ctx()))?;
+                        let (link, field) =
+                            l.split_once('.').ok_or_else(|| anyhow!("{}: write 'lookup: <link>.<field>'", ctx()))?;
                         let (link_col, target) = self.resolve_link(tname, link, field).with_context(ctx)?;
                         let tf = self
                             .tables
                             .get(&target)
                             .and_then(|tt| tt.fields.get(field))
-                            
                             .ok_or_else(|| anyhow!("{}: unknown field '{field}' in table '{target}'", ctx()))?;
                         if tf.table.is_some() {
                             bail!("{}: '{target}.{field}' is a relation and cannot be looked up", ctx());
@@ -730,11 +727,17 @@ impl App {
                     (_, Some(c), _) => {
                         let steps = self.resolve_path(&[tname.clone(), c.trim().to_string()]).with_context(ctx)?;
                         let step = &steps[1];
-                        (Derived::Count { table: step.table.clone(), link: step.link.clone().unwrap_or_default() }, false)
+                        (
+                            Derived::Count { table: step.table.clone(), link: step.link.clone().unwrap_or_default() },
+                            false,
+                        )
                     }
                     (_, _, Some(s)) => {
                         // `<table>[.<link>].<field>`: the last part is the summed field.
-                        let (step, field) = s.trim().rsplit_once('.').ok_or_else(|| anyhow!("{}: write 'sum: <table>.<field>'", ctx()))?;
+                        let (step, field) = s
+                            .trim()
+                            .rsplit_once('.')
+                            .ok_or_else(|| anyhow!("{}: write 'sum: <table>.<field>'", ctx()))?;
                         let steps = self.resolve_path(&[tname.clone(), step.to_string()]).with_context(ctx)?;
                         let step = &steps[1];
                         if !self.tables[&step.table].fields.contains_key(field) {
@@ -804,7 +807,11 @@ impl App {
             }
             path.push(name);
             if path.len() > MAX_DEPTH {
-                bail!("computed fields are nested too deeply ({} levels, at most {MAX_DEPTH}): {}", path.len(), path.join(" → "));
+                bail!(
+                    "computed fields are nested too deeply ({} levels, at most {MAX_DEPTH}): {}",
+                    path.len(),
+                    path.join(" → ")
+                );
             }
             for (t, f) in app.dependencies(table, field) {
                 if app.tables[t].fields.get(f).is_some_and(|d| d.is_computed()) {
@@ -826,8 +833,7 @@ impl App {
 
     /// Fields a computed field reads: `(table, field)`.
     pub fn dependencies<'a>(&'a self, table: &'a str, field: &str) -> Vec<(&'a str, &'a str)> {
-        let Some(def) = self.tables[table].fields.get(field) else { return vec![] };
-        let f = def;
+        let Some(f) = self.tables[table].fields.get(field) else { return vec![] };
         match &f.derived {
             Some(Derived::Lookup { table: t, field: tf, .. }) | Some(Derived::Sum { table: t, field: tf, .. }) => {
                 vec![(t.as_str(), tf.as_str())]
@@ -879,7 +885,9 @@ impl App {
     pub fn check_placeholder(&self, table: &str, p: &str) -> Result<()> {
         match p.split_once('.') {
             None if p == "id" || self.tables[table].fields.contains_key(p) => Ok(()),
-            None => bail!("unknown field '{p}' in {{{p}}} (fields, 'id', or '<link>.<field>' such as 'parent.display')"),
+            None => {
+                bail!("unknown field '{p}' in {{{p}}} (fields, 'id', or '<link>.<field>' such as 'parent.display')")
+            }
             Some((link, field)) => {
                 let (_, target) = self.resolve_link(table, link, field)?;
                 if field == "id" || field == "display" || self.tables[&target].fields.contains_key(field) {
@@ -900,11 +908,13 @@ impl App {
         format!("{}_{table}", self.name)
     }
 
-    fn validate(&self) -> Result<()> {
-        if let Some(c) = &self.color {
-            if !valid_color(c) {
-                bail!("color '{c}' must be #hex or one of {}", PALETTE.join(", "));
-            }
+    /// Names, and references between tables (parents, relation targets):
+    /// checked before anything relies on them.
+    fn check_structure(&self) -> Result<()> {
+        if let Some(c) = &self.color
+            && !valid_color(c)
+        {
+            bail!("color '{c}' must be #hex or one of {}", PALETTE.join(", "));
         }
         if self.tables.is_empty() {
             bail!("no tables defined");
@@ -914,83 +924,41 @@ impl App {
             if table.fields.is_empty() {
                 bail!("table '{name}' has no fields");
             }
-            for (field, def) in &table.fields {
+            if let Some(parent) = &table.parent
+                && !self.tables.contains_key(parent)
+            {
+                bail!("table '{name}': unknown parent table '{parent}'");
+            }
+            for (field, f) in &table.fields {
+                let ctx = || format!("table '{name}': field '{field}'");
                 check_ident("field", field)?;
                 if RESERVED.contains(&field.as_str()) {
-                    bail!("table '{name}': field name '{field}' is reserved");
-                }
-                let f = def;
-                if let Some(expr) = &f.compute {
-                    let c = Computed::parse(f.kind, expr).with_context(|| format!("table '{name}': field '{field}'"))?;
-                    for used in c.fields() {
-                        // Any field (computed ones too: cycles are checked below); numbers in formulas.
-                        let ok = match (&c, table.fields.get(used)) {
-                            (Computed::Format(_), _) => {
-                                self.check_placeholder(name, used).with_context(|| format!("table '{name}': field '{field}'"))?;
-                                true
-                            }
-                            (_, None) => used == "id",
-                            (_, Some(u)) => u.kind == FieldType::Number,
-                        };
-                        if !ok {
-                            bail!("table '{name}': field '{field}' cannot use '{used}' (unknown, or not a number in a formula)");
-                        }
-                    }
-                    if f.kind == FieldType::Url && !matches!(c, Computed::Format(ref p) if matches!(p.first(), Some(Part::Text(t)) if t.starts_with("http://") || t.starts_with("https://"))) {
-                        bail!("table '{name}': computed url '{field}' must start with http:// or https://");
-                    }
-                    if f.required || f.table.is_some() || f.values.is_some() {
-                        bail!("table '{name}': computed field '{field}' cannot be required, a relation or an enum");
-                    }
-                } else if f.decimals.is_some() && f.sum.is_none() {
-                    bail!("table '{name}': field '{field}': 'decimals' is only for computed numbers and sums");
+                    bail!("{}: this name is reserved", ctx());
                 }
                 match (f.kind, &f.table) {
-                    (FieldType::Relation, None) => {
-                        bail!("table '{name}': relation field '{field}' needs a 'table'")
-                    }
+                    (FieldType::Relation, None) => bail!("{}: a relation needs a 'table'", ctx()),
                     (FieldType::Relation, Some(t)) if !self.tables.contains_key(t) => {
-                        bail!("table '{name}': field '{field}' refers to unknown table '{t}'")
+                        bail!("{}: refers to unknown table '{t}'", ctx())
                     }
                     (FieldType::Relation, _) => {}
-                    (_, None) if f.reverse.is_some() => {
-                        bail!("table '{name}': field '{field}': 'reverse' is only for relation fields")
-                    }
-                    (_, Some(_)) => {
-                        bail!("table '{name}': field '{field}': 'table' is only for relation fields")
-                    }
-                    _ => {}
-                }
-                match (f.kind, &f.values) {
-                    (FieldType::Enum, None) => bail!("table '{name}': enum field '{field}' needs 'values'"),
-                    (FieldType::Enum, Some(_)) => {
-                        let opts = f.options();
-                        if opts.is_empty() {
-                            bail!("table '{name}': enum field '{field}' has no values");
-                        }
-                        for (i, o) in opts.iter().enumerate() {
-                            if o.value.is_empty() || opts[..i].iter().any(|p| p.value == o.value) {
-                                bail!("table '{name}': field '{field}': empty or duplicate value '{}'", o.value);
-                            }
-                            if !valid_color(o.color) {
-                                bail!(
-                                    "table '{name}': field '{field}': color '{}' must be #hex or one of {}",
-                                    o.color,
-                                    PALETTE.join(", ")
-                                );
-                            }
-                        }
-                    }
-                    (_, Some(_)) => bail!("table '{name}': field '{field}': 'values' is only for enum fields"),
+                    (_, Some(_)) => bail!("{}: 'table' is only for relation fields", ctx()),
+                    (_, None) if f.reverse.is_some() => bail!("{}: 'reverse' is only for relation fields", ctx()),
                     _ => {}
                 }
             }
-            if let Some(parent) = &table.parent {
-                if !self.tables.contains_key(parent) {
-                    bail!("table '{name}': unknown parent table '{parent}'");
-                }
+        }
+        Ok(())
+    }
+
+    /// Everything else, once lookups, counts and sums are resolved.
+    fn validate(&self) -> Result<()> {
+        for (name, table) in &self.tables {
+            for (field, f) in &table.fields {
+                self.validate_field(name, f).with_context(|| format!("table '{name}': field '{field}'"))?;
             }
-            if let Some(Computed::Format(parts)) = table.display.as_deref().and_then(|d| Computed::parse(FieldType::String, d).ok()) {
+            if let Some(Computed::Format(parts)) =
+                table.display.as_deref().and_then(|d| Computed::parse(FieldType::String, d).ok())
+            {
                 for p in parts {
                     if let Part::Field(f) = p {
                         self.check_placeholder(name, &f).with_context(|| format!("table '{name}': display"))?;
@@ -999,55 +967,99 @@ impl App {
             }
         }
         self.check_dependencies()?;
-        // A sum adds numbers (its target may itself be computed).
-        for (tname, t) in &self.tables {
-            for (fname, def) in &t.fields {
-                if let Some(Derived::Sum { table, field, .. }) = &def.derived {
-                    if self.tables[table].fields[field].kind != FieldType::Number {
-                        bail!("table '{tname}': field '{fname}': '{table}.{field}' is not a number");
-                    }
-                }
-            }
-        }
         for (vname, view) in &self.views {
             check_ident("view", vname)?;
-            match &view.kind {
-                ViewKind::Columns { path, fields } | ViewKind::Tree { path, fields, .. } => {
-                    let steps = self.resolve_path(path).with_context(|| format!("view '{vname}'"))?;
-                    for (table, list) in fields {
-                        if !steps.iter().any(|s| &s.table == table) {
-                            bail!("view '{vname}': fields given for '{table}', which is not in the path");
-                        }
-                        for f in list {
-                            if !self.tables[table].fields.contains_key(f) {
-                                bail!("view '{vname}': unknown field '{f}' in table '{table}'");
-                            }
-                        }
+            self.validate_view(view).with_context(|| format!("view '{vname}'"))?;
+        }
+        Ok(())
+    }
+
+    fn validate_field(&self, table: &str, f: &Field) -> Result<()> {
+        let fields = &self.tables[table].fields;
+        if let Some(expr) = &f.compute {
+            let c = Computed::parse(f.kind, expr)?;
+            for used in c.fields() {
+                match (&c, fields.get(used)) {
+                    // Formats: fields, `id`, `<link>.<field>` (computed ones too: cycles are checked later).
+                    (Computed::Format(_), _) => self.check_placeholder(table, used)?,
+                    (_, None) if used == "id" => {}
+                    (_, Some(u)) if u.kind == FieldType::Number => {}
+                    _ => bail!("cannot use '{used}' (unknown, or not a number in a formula)"),
+                }
+            }
+            let starts_http = matches!(&c, Computed::Format(p)
+                if matches!(p.first(), Some(Part::Text(t)) if t.starts_with("http://") || t.starts_with("https://")));
+            if f.kind == FieldType::Url && !starts_http {
+                bail!("a computed url must start with http:// or https://");
+            }
+            if f.required || f.table.is_some() || f.values.is_some() {
+                bail!("a computed field cannot be required, a relation or an enum");
+            }
+        } else if f.decimals.is_some() && f.sum.is_none() {
+            bail!("'decimals' is only for computed numbers and sums");
+        }
+        if let Some(Derived::Sum { table, field, .. }) = &f.derived {
+            // Checked here, as the target may itself be a lookup whose type is now known.
+            if self.tables[table].fields[field].kind != FieldType::Number {
+                bail!("'{table}.{field}' is not a number");
+            }
+        }
+        match (f.kind, &f.values) {
+            (FieldType::Enum, None) => bail!("an enum needs 'values'"),
+            (FieldType::Enum, Some(_)) => {
+                let opts = f.options();
+                if opts.is_empty() {
+                    bail!("an enum needs at least one value");
+                }
+                for (i, o) in opts.iter().enumerate() {
+                    if o.value.is_empty() || opts[..i].iter().any(|p| p.value == o.value) {
+                        bail!("empty or duplicate value '{}'", o.value);
+                    }
+                    if !valid_color(o.color) {
+                        bail!("color '{}' must be #hex or one of {}", o.color, PALETTE.join(", "));
                     }
                 }
-                ViewKind::List { table, .. } | ViewKind::Split { table, .. }
-                    if !self.tables.contains_key(table) =>
-                {
-                    bail!("view '{vname}': unknown table '{table}'");
+            }
+            // A lookup of an enum carries its values.
+            (_, Some(_)) if f.lookup.is_none() => bail!("'values' is only for enum fields"),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn validate_view(&self, view: &View) -> Result<()> {
+        let check_fields = |table: &str, list: &[String]| -> Result<()> {
+            for f in list {
+                if !self.tables[table].fields.contains_key(f) {
+                    bail!("unknown field '{f}' in table '{table}'");
                 }
-                ViewKind::Split { table, fields, .. } => {
-                    for f in fields {
-                        if !self.tables[table].fields.contains_key(f) {
-                            bail!("view '{vname}': unknown field '{f}' in table '{table}'");
-                        }
+            }
+            Ok(())
+        };
+        match &view.kind {
+            ViewKind::Columns { path, fields } | ViewKind::Tree { path, fields, .. } => {
+                let steps = self.resolve_path(path)?;
+                for (table, list) in fields {
+                    if !steps.iter().any(|s| &s.table == table) {
+                        bail!("fields given for '{table}', which is not in the path");
                     }
+                    check_fields(table, list)?;
                 }
-                ViewKind::List { .. } => {}
             }
-            if let ViewKind::List { table, rows, .. } | ViewKind::Split { table, rows, .. } = &view.kind {
-                rows.validate(self, table).with_context(|| format!("view '{vname}'"))?;
+            ViewKind::List { table, .. } | ViewKind::Split { table, .. } if !self.tables.contains_key(table) => {
+                bail!("unknown table '{table}'");
             }
-            if let ViewKind::List { table, columns, .. } = &view.kind {
+            ViewKind::Split { table, fields, rows } => {
+                check_fields(table, fields)?;
+                rows.validate(self, table)?;
+            }
+            ViewKind::List { table, columns, rows } => {
+                rows.validate(self, table)?;
                 let t = &self.tables[table];
                 for c in columns.iter().flatten() {
                     let keyword = c == "display" || (c == "parent" && t.parent.is_some());
                     if !t.fields.contains_key(c) && c != "id" && !keyword {
-                        bail!("view '{vname}': unknown field '{c}' in table '{table}' (columns also take 'display' and 'parent')");
+                        bail!("unknown field '{c}' in table '{table}' (columns also take 'display' and 'parent')");
                     }
                 }
             }
@@ -1139,26 +1151,86 @@ impl App {
 
     /// `(table, field)` pairs of relation fields pointing to `name`.
     pub fn relations_to<'a>(&'a self, name: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
-        self.tables
-            .iter()
-            .flat_map(move |(tn, t)| t.relations_to(name).map(move |f| (tn.as_str(), f)))
+        self.tables.iter().flat_map(move |(tn, t)| t.relations_to(name).map(move |f| (tn.as_str(), f)))
     }
 
     /// Every `(table, field)` relation of the app.
     pub fn relations_to_all(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
         self.tables.iter().flat_map(|(tn, t)| {
-            t.fields
-                .iter()
-                .filter(|(_, d)| d.table.is_some())
-                .map(move |(f, _)| (tn.as_str(), f.as_str()))
+            t.fields.iter().filter(|(_, d)| d.table.is_some()).map(move |(f, _)| (tn.as_str(), f.as_str()))
         })
     }
 
     /// Tables whose parent is `name`.
     pub fn children_of<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
-        self.tables
-            .iter()
-            .filter(move |(_, t)| t.parent.as_deref() == Some(name))
-            .map(|(n, _)| n.as_str())
+        self.tables.iter().filter(move |(_, t)| t.parent.as_deref() == Some(name)).map(|(n, _)| n.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+
+    /// Loads `tables` (and `views`) of a one-app config.
+    fn load(tables: &str, views: &str) -> Result<Config, String> {
+        let yaml = format!("database: x\napps:\n  a:\n    tables:\n{tables}\n    views:\n{views}\n");
+        let mut cfg: Config = serde_yaml::from_str(&yaml).map_err(|e| e.to_string())?;
+        cfg.finish_load().map(|_| cfg).map_err(|e| format!("{e:#}"))
+    }
+
+    fn err(tables: &str, views: &str) -> String {
+        match load(tables, views) {
+            Ok(_) => panic!("expected an error for:\n{tables}\n{views}"),
+            Err(e) => e,
+        }
+    }
+
+    const BASE: &str = "      site: { fields: { name: string, city: string } }\n      event:\n        parent: site\n        fields: { title: string, n: number }";
+
+    #[test]
+    fn valid_config_loads() {
+        let views = "      v: { type: columns, path: [site, event], fields: { event: [title] } }\n      l: { type: list, table: event, columns: [display, parent, n], sort: n, group: title, filter: { n: { not: 0 } } }";
+        assert!(load(BASE, views).is_ok());
+    }
+
+    #[test]
+    fn errors_name_the_problem() {
+        let cases: &[(&str, &str, &str)] = &[
+            ("      t: { parent: nope, fields: { x: string } }", "", "unknown parent table 'nope'"),
+            ("      t: { fields: { r: { type: relation, table: nope } } }", "", "refers to unknown table 'nope'"),
+            ("      t: { fields: { r: relation } }", "", "a relation needs a 'table'"),
+            ("      t: { fields: { id: string } }", "", "reserved"),
+            ("      t: { fields: { 'a b': string } }", "", "invalid field name"),
+            ("      t: { fields: { s: enum } }", "", "an enum needs 'values'"),
+            ("      t: { fields: { s: { type: enum, values: [a, a] } } }", "", "duplicate value 'a'"),
+            ("      t: { fields: { s: { type: enum, values: [{ value: a, color: mauve }] } } }", "", "color 'mauve'"),
+            ("      t: { fields: { s: { type: string, values: [a] } } }", "", "'values' is only for enum fields"),
+            (
+                "      t: { fields: { x: string, c: { type: number, compute: \"x * 2\" } } }",
+                "",
+                "not a number in a formula",
+            ),
+            ("      t: { fields: { x: string, u: { type: url, compute: \"{x}\" } } }", "", "must start with http"),
+            ("      t: { fields: { x: string, c: { compute: \"{nope}\" } } }", "", "unknown field 'nope'"),
+            ("      t: { fields: { x: string, c: { lookup: parent.x } } }", "", "has no parent"),
+            ("      t: { fields: { x: string, c: { count: x } } }", "", "unknown table 'x'"),
+            ("      t: { fields: { x: { summ: 1 } } }", "", "unknown field `summ`"),
+            ("      t: { display: \"{nope}\", fields: { x: string } }", "", "display"),
+            (BASE, "      v: { type: columns, path: [event, site] }", "neither a child of nor related to"),
+            (BASE, "      v: { type: list, table: event, sort: nope }", "unknown field 'nope'"),
+            (BASE, "      v: { type: list, table: site, columns: [parent] }", "columns also take"),
+            (BASE, "      v: { type: columns, path: [site], fields: { event: [title] } }", "not in the path"),
+            (BASE, "      v: { type: split, table: event, filter: { count(nope): 0 } }", "unknown table 'nope'"),
+        ];
+        for (tables, views, want) in cases {
+            let e = err(tables, views);
+            assert!(e.contains(want), "for:\n{tables}\n{views}\nwant '{want}' in: {e}");
+        }
+    }
+
+    #[test]
+    fn cycles_are_refused() {
+        let e = err("      t:\n        parent: t\n        fields: { x: string, y: { lookup: parent.y } }", "");
+        assert!(e.contains("cycle"), "{e}");
     }
 }

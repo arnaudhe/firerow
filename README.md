@@ -327,14 +327,23 @@ app behind HTTPS in production.
 ### Development
 
 ```bash
-cargo test          # schema, cascades, computed fields, labels…
+cargo test          # config validation, schema, cascades, computed fields, labels, security helpers
+cargo clippy        # no warnings expected
+cargo fmt           # rustfmt.toml: 120 columns
 cargo run -- --help
 ```
 
 | | |
 |---|---|
-| `src/config.rs` | YAML model, validation, path / link resolution |
-| `src/db.rs` | schema sync, SQL generation (computed fields, labels), inserts, deletes |
-| `src/web.rs` | routes and HTML (maud) |
-| `src/auth.rs`, `src/seed.rs` | passwords and sessions, initial data |
+| `src/config.rs` | YAML model; loading in steps: structure, then lookups / counts / sums, then validation; path and link resolution |
+| `src/db.rs` | schema sync, SQL generation (computed fields and labels, one table alias per nesting level), reads, writes, cascading deletes |
+| `src/auth.rs`, `src/seed.rs` | password hashes and sessions; initial data |
+| `src/web/mod.rs` | state, routes, access and origin checks, errors, layout |
+| `src/web/views.rs` | pages: home, overview, list / columns / split / tree views, record pages |
+| `src/web/render.rs` | values, table cards, item columns, record content |
+| `src/web/forms.rs` | create / edit / delete / link dialogs and their POST handlers |
+| `src/web/session.rs`, `src/web/assets.rs` | login / logout; assets and icons |
 | `src/assets/` | `app.css`, `app.js`, `themes/*.css`, `icon.svg` — compiled into the binary, served under `/assets/` with a content hash |
+
+Every redirect target taken from a request goes through `local_path` (no
+open redirect), and POST requests from another origin are refused.

@@ -17,10 +17,7 @@ pub const SESSION_TTL: Duration = Duration::from_secs(12 * 3600);
 /// Hashes a password with Argon2id and a random salt, as a PHC string
 /// (`$argon2id$v=19$m=...,t=...,p=...$<salt>$<hash>`).
 pub fn hash_password(password: &str) -> Result<String> {
-    Ok(Argon2::default()
-        .hash_password(password.as_bytes())
-        .map_err(|e| anyhow!("hashing failed: {e}"))?
-        .to_string())
+    Ok(Argon2::default().hash_password(password.as_bytes()).map_err(|e| anyhow!("hashing failed: {e}"))?.to_string())
 }
 
 pub fn check_hash(hash: &str) -> Result<()> {

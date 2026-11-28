@@ -26,15 +26,10 @@ type Rows = Vec<IndexMap<String, Value>>;
 type SeedFile = IndexMap<String, IndexMap<String, Rows>>;
 
 pub fn load(conn: &Connection, cfg: &Config, path: &Path) -> Result<()> {
-    let text = std::fs::read_to_string(path)
-        .with_context(|| format!("cannot read seed {}", path.display()))?;
-    let seed: SeedFile = serde_yaml::from_str(&text)
-        .with_context(|| format!("invalid seed {}", path.display()))?;
+    let text = std::fs::read_to_string(path).with_context(|| format!("cannot read seed {}", path.display()))?;
+    let seed: SeedFile = serde_yaml::from_str(&text).with_context(|| format!("invalid seed {}", path.display()))?;
     for (app_name, tables) in &seed {
-        let app = cfg
-            .apps
-            .get(app_name)
-            .ok_or_else(|| anyhow!("seed: unknown app '{app_name}'"))?;
+        let app = cfg.apps.get(app_name).ok_or_else(|| anyhow!("seed: unknown app '{app_name}'"))?;
         if !is_empty(conn, app)? {
             continue;
         }
@@ -68,10 +63,7 @@ fn load_app(conn: &Connection, app: &App, tables: &IndexMap<String, Rows>) -> Re
     };
     let mut count = 0;
     for (table, rows) in tables {
-        let t = app
-            .tables
-            .get(table)
-            .ok_or_else(|| anyhow!("unknown table '{table}'"))?;
+        let t = app.tables.get(table).ok_or_else(|| anyhow!("unknown table '{table}'"))?;
         for (i, row) in rows.iter().enumerate() {
             let ctx = || format!("{table} row {}", i + 1);
             let mut form = HashMap::new();
@@ -98,10 +90,10 @@ fn load_app(conn: &Connection, app: &App, tables: &IndexMap<String, Rows>) -> Re
                 }
             }
             let id = db::insert(conn, app, table, parent_id, &form).map_err(|e| anyhow!("{}: {e}", ctx()))?;
-            if let Some(k) = key {
-                if keys.insert(k.clone(), (table.clone(), id)).is_some() {
-                    bail!("{}: duplicate key '{k}'", ctx());
-                }
+            if let Some(k) = key
+                && keys.insert(k.clone(), (table.clone(), id)).is_some()
+            {
+                bail!("{}: duplicate key '{k}'", ctx());
             }
             count += 1;
         }
