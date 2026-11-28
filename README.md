@@ -285,6 +285,16 @@ python3 examples/csv2seed.py years.csv --app org --table year --id-column year -
 (`--parent-column`, `--rename OLD=NEW`, `--skip COL`; delimiter and Excel BOM
 are handled.)
 
+`examples/dir2seed.py` builds it from a directory tree, one table per depth
+(the folder name fills a field); links can point to any ancestor, standalone
+tables (like years) are deduplicated, and `--recursive`, `--files` and `--set`
+cover family trees, files and required values:
+
+```bash
+python3 examples/dir2seed.py venues --app org --level site:name --level year:year:- \
+    --level "event:title:parent=site,year=year" --set event.status=planned > seed.yaml
+```
+
 ### Themes
 
 `theme:` (global, or per app):
