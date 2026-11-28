@@ -1005,10 +1005,11 @@ fn literal_as(e: &mut Expr, ty: &Type) -> Result<()> {
     *e = match ty {
         Type::Number => Expr::Number(text.parse::<f64>().ok().filter(|x| x.is_finite()).ok_or_else(fail)?),
         Type::Text | Type::Url => Expr::Text(text),
-        Type::Bool => match text.as_str() {
-            "true" | "1" | "yes" => Expr::Bool(true),
-            "false" | "0" | "no" => Expr::Bool(false),
-            _ => return Err(fail()),
+        // As shown (Yes / No), or as in YAML and JSON (true / false), in any case.
+        Type::Bool => match text.to_lowercase().as_str() {
+            "true" | "yes" | "1" => Expr::Bool(true),
+            "false" | "no" | "0" => Expr::Bool(false),
+            _ => bail!("'{text}' is not a condition: write true or false (or yes, no)"),
         },
         Type::Date => {
             let d = NaiveDate::parse_from_str(&text, "%Y-%m-%d")
@@ -1559,6 +1560,10 @@ apps:
         assert!(check("{ assignee: 3 }").is_ok()); // a link compares with an id
         assert!(check("{ points: '5' }").is_ok()); // text that is a number
         assert!(check("{ points: NaN }").is_err() && check("{ points: inf }").is_err()); // never in SQL
+        for yes in ["true", "True", "yes", "Yes", "YES", "1", "false", "No"] {
+            assert!(check(&format!("{{ late: {yes} }}")).is_ok(), "{yes}");
+        }
+        assert!(check("{ late: maybe }").unwrap_err().contains("write true or false"));
         let sum =
             super::filter(a, "member", &serde_yaml::from_str("{ eq: [{ sum: issue.assignee.title }, 1] }").unwrap());
         assert!(format!("{:#}", sum.unwrap_err()).contains("only numbers can be summed"));

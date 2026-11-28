@@ -207,6 +207,8 @@ linked row.
 of what they are compared or combined with (`{ eq: [$status, dnoe] }` is refused
 when `dnoe` is not a value of `status`; `2026-12-01` against a date is a date).
 
+- A condition (`bool`) compares with `true` / `false` (or `yes` / `no`, in any
+  case): `filter: { late: true }`, or simply `filter: $late`.
 - Dates: `add: [$due, 7]` and `sub: [$due, 7]` give dates, `sub: [$end, $start]`
   a number of days (same for datetimes); `year`, `month` and `day` give numbers.
 - `concat` and `format` turn anything into text (a link shows the linked row's
