@@ -71,6 +71,14 @@ table.data th { font-size:.8rem; text-transform:uppercase; letter-spacing:.03em;
         padding:.05rem .4rem; border-radius:var(--radius-pill); background:var(--bg); color:var(--muted);
         border:1px solid var(--line); margin-left:.4rem; vertical-align:1px; }
 input.filter { width:calc(100% - 1.2rem); margin:.6rem .6rem 0; padding:.35rem .6rem; font-size:.88rem; }
+/* filter boxes stay hidden behind a search icon until needed */
+button.search-btn { flex:none; display:inline-flex; align-items:center; justify-content:center; padding:.35rem;
+  background:none; border:1px solid transparent; border-radius:var(--radius); color:var(--muted); }
+button.search-btn:hover, button.search-btn[aria-expanded=true] { color:var(--accent); background:var(--accent-bg); }
+button.search-btn.active { color:var(--accent); border-color:var(--accent); }
+button.search-btn:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.col-head button.search-btn { margin:-.25rem -.3rem 0 0; }
+input.tfilter:focus, input.filter:focus { outline:2px solid var(--accent); outline-offset:-1px; border-color:transparent; }
 ul.items { list-style:none; margin:0; padding:.4rem; display:grid; gap:2px; }
 li.item { position:relative; padding:.5rem .55rem .5rem .6rem; border-radius:var(--radius); border-left:3px solid transparent; }
 li.item:hover { background:var(--bg); }

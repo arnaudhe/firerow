@@ -229,7 +229,8 @@ active:
 - In a `list`, `columns` lists fields; the row label and the parent come first
   unless the keywords `display` / `parent` place (or, if absent, hide) them.
 
-Every table and column has a filter box; table headers sort on click.
+Every table and column has a filter behind its search icon (Escape clears it);
+table headers sort on click.
 
 ### Records
 

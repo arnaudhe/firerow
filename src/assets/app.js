@@ -8,6 +8,36 @@ root.querySelectorAll('.col').forEach(col => {
 });
 }
 
+// Filter boxes open from their search icon, and close when left empty or on Escape.
+function initSearch(root) {
+  root.querySelectorAll('button.search-btn').forEach(btn => {
+    const box = btn.closest('.tcard, .col');
+    const input = box && box.querySelector('input.tfilter, input.filter');
+    if (!input) return;
+    const show = on => {
+      input.hidden = !on;
+      btn.setAttribute('aria-expanded', String(on));
+    };
+    const sync = () => btn.classList.toggle('active', input.value.trim() !== '');
+    btn.addEventListener('click', () => {
+      if (input.hidden) { show(true); input.focus(); }
+      else if (input.value === '') show(false);
+      else input.focus();
+    });
+    input.addEventListener('input', sync);
+    input.addEventListener('blur', () => { if (input.value.trim() === '') show(false); });
+    input.addEventListener('keydown', e => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation(); // do not close a modal around it
+      input.value = '';
+      input.dispatchEvent(new Event('input'));
+      show(false);
+      btn.focus();
+    });
+  });
+}
+
 function initTables(root) {
 root.querySelectorAll('.tcard').forEach(card => {
   const tbody = card.querySelector('tbody');
@@ -37,6 +67,7 @@ root.querySelectorAll('.tcard').forEach(card => {
 
 initColumns(document);
 initTables(document);
+initSearch(document);
 
 // Record details open in a modal; the URL keeps `?open=<record>` so that a
 // reload, or a form submitted from the modal, shows it again.
@@ -80,6 +111,7 @@ if (dlg) {
     body.innerHTML = await res.text();
     initColumns(body);
     initTables(body);
+    initSearch(body);
     full.href = path;
     if (!dlg.open) dlg.showModal();
     body.scrollTop = 0;
@@ -164,6 +196,7 @@ if (split) {
     split.querySelectorAll('.split-list li.item').forEach(li => li.classList.toggle('sel', li.dataset.id === id));
     initTables(pane);
     initColumns(pane);
+    initSearch(pane);
     if (push) history.pushState({ split: true }, '', href);
     // On narrow screens the pane is below the list: show it.
     if (window.matchMedia('(max-width: 760px)').matches) pane.scrollIntoView({ block: 'start' });

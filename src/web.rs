@@ -239,6 +239,8 @@ const ICON_TRASH: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill
 const ICON_LINK: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>"#;
 const ICON_UNLINK: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>"#;
 
+const ICON_SEARCH: &str = r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>"#;
+
 const ICON_PLUS: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>"#;
 
 /// Two diagonal arrows pointing out (expand to full page).
@@ -995,7 +997,10 @@ fn table_card(
                     span.pill { (rows.len()) }
                 }
                 div.tcard-actions {
-                    input.tfilter type="search" placeholder="Filter…" aria-label="Filter rows";
+                    input.tfilter type="search" placeholder="Filter…" aria-label="Filter rows" hidden;
+                    button.search-btn type="button" title="Filter" aria-label="Filter" aria-expanded="false" {
+                        (PreEscaped(ICON_SEARCH))
+                    }
                     (form)
                 }
             }
@@ -1618,8 +1623,11 @@ fn item_column(cfg: &App, conn: &Connection, c: ItemColumn) -> Result<Markup, Ap
                     span.pill { (c.rows.len()) }
                     @if let Some(v) = &c.via { div.col-via { "via " (v) } }
                 }
+                button.search-btn type="button" title="Filter" aria-label="Filter" aria-expanded="false" {
+                    (PreEscaped(ICON_SEARCH))
+                }
             }
-            input.filter type="search" placeholder="Filter…" aria-label="Filter";
+            input.filter type="search" placeholder="Filter…" aria-label="Filter" hidden;
             @if c.rows.is_empty() { div.empty { "Nothing here yet" } }
             ul.items {
                 @for r in c.rows {
