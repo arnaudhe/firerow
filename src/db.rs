@@ -262,6 +262,58 @@ pub fn fetch_where(
     conditions: &[Condition],
     sort: Option<(&str, bool)>,
 ) -> Result<Vec<Row>> {
+    fetch_page(conn, cfg, table, filter, conditions, sort, None)
+}
+
+/// A page of results: at most `limit` rows after skipping `offset`.
+#[derive(Debug, Clone, Copy)]
+pub struct Page {
+    pub limit: i64,
+    pub offset: i64,
+}
+
+/// Like `fetch_where`, optionally limited to a page.
+pub fn fetch_page(
+    conn: &Connection,
+    cfg: &App,
+    table: &str,
+    filter: Filter,
+    conditions: &[Condition],
+    sort: Option<(&str, bool)>,
+    page: Option<Page>,
+) -> Result<Vec<Row>> {
+    let n = cfg.tables[table].fields.len();
+    let (mut sql, mut args) = select_sql(cfg, table, filter, conditions);
+    let (sort_col, desc) = sort.unwrap_or(("id", false));
+    sql.push_str(&format!(" ORDER BY \"{sort_col}\" {}, id", if desc { "DESC" } else { "ASC" }));
+    if let Some(p) = page {
+        sql.push_str(" LIMIT ? OFFSET ?");
+        args.extend([Value::Integer(p.limit), Value::Integer(p.offset)]);
+    }
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt
+        .query_map(params_from_iter(args), |r| {
+            Ok(Row {
+                id: r.get(0)?,
+                parent_id: r.get(1)?,
+                values: (0..n).map(|i| r.get(i + 2)).collect::<Result<_, _>>()?,
+                label: r.get::<_, Option<String>>(n + 2)?.unwrap_or_default(),
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(rows)
+}
+
+/// Number of rows matching a filter and conditions.
+pub fn count_where(conn: &Connection, cfg: &App, table: &str, filter: Filter, conditions: &[Condition]) -> Result<i64> {
+    // Wrapped, as conditions may refer to computed columns by their alias.
+    let (sql, args) = select_sql(cfg, table, filter, conditions);
+    Ok(conn.query_row(&format!("SELECT COUNT(*) FROM ({sql})"), params_from_iter(args), |r| r.get(0))?)
+}
+
+/// `SELECT id, parent_id, <fields>, __label FROM <table> AS a0 [WHERE ...]`
+/// and its bound values.
+fn select_sql(cfg: &App, table: &str, filter: Filter, conditions: &[Condition]) -> (String, Vec<Value>) {
     let t = &cfg.tables[table];
     let has_parent = t.parent.is_some();
     let mut cols = vec!["id".to_string()];
@@ -324,22 +376,7 @@ pub fn fetch_where(
         sql.push_str(" WHERE ");
         sql.push_str(&wheres.join(" AND "));
     }
-    let (sort_col, desc) = sort.unwrap_or(("id", false));
-    sql.push_str(&format!(" ORDER BY \"{sort_col}\" {}, id", if desc { "DESC" } else { "ASC" }));
-
-    let n = t.fields.len();
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt
-        .query_map(params_from_iter(args), |r| {
-            Ok(Row {
-                id: r.get(0)?,
-                parent_id: r.get(1)?,
-                values: (0..n).map(|i| r.get(i + 2)).collect::<Result<_, _>>()?,
-                label: r.get::<_, Option<String>>(n + 2)?.unwrap_or_default(),
-            })
-        })?
-        .collect::<Result<_, _>>()?;
-    Ok(rows)
+    (sql, args)
 }
 
 /// Number of rows of a table.
@@ -414,27 +451,44 @@ fn form_values(
         args.push(parent_id.map_or(Value::Null, Value::Integer));
     }
     for (name, f) in t.fields.iter().filter(|(_, d)| !d.is_computed()) {
-        let label = f.label_or(name);
         let raw = form.get(name).map(|s| s.trim()).unwrap_or("");
-        let value = parse_value(f.kind, raw).map_err(|e| format!("{label}: {e}"))?;
-        if let (FieldType::Enum, Value::Text(v)) = (f.kind, &value)
-            && f.option(v).is_none()
-        {
-            let allowed: Vec<_> = f.options().iter().map(|o| o.value.to_string()).collect();
-            return Err(format!("{label}: '{v}' is not one of {}", allowed.join(", ")));
-        }
-        if let (Some(target), Value::Integer(id)) = (&f.table, &value)
-            && !exists(conn, cfg, target, *id).map_err(|e| e.to_string())?
-        {
-            return Err(format!("{label}: {} #{id} does not exist", cfg.table_label(target)));
-        }
-        if f.required && value == Value::Null {
-            return Err(format!("{label} is required"));
-        }
         cols.push(format!("\"{name}\""));
-        args.push(value);
+        args.push(field_value(conn, cfg, name, f, raw)?);
     }
     Ok((cols, args))
+}
+
+/// Validated value of a stored field from its submitted text (empty = NULL).
+fn field_value(conn: &Connection, cfg: &App, name: &str, f: &Field, raw: &str) -> Result<Value, String> {
+    let label = f.label_or(name);
+    let value = parse_value(f.kind, raw).map_err(|e| format!("{label}: {e}"))?;
+    if let (FieldType::Enum, Value::Text(v)) = (f.kind, &value)
+        && f.option(v).is_none()
+    {
+        let allowed: Vec<_> = f.options().iter().map(|o| o.value.to_string()).collect();
+        return Err(format!("{label}: '{v}' is not one of {}", allowed.join(", ")));
+    }
+    if let (Some(target), Value::Integer(id)) = (&f.table, &value)
+        && !exists(conn, cfg, target, *id).map_err(|e| e.to_string())?
+    {
+        return Err(format!("{label}: {} #{id} does not exist", cfg.table_label(target)));
+    }
+    if f.required && value == Value::Null {
+        return Err(format!("{label} is required"));
+    }
+    Ok(value)
+}
+
+/// Sets one stored field of a row (e.g. a board card dropped in another column).
+pub fn set_field(conn: &Connection, cfg: &App, table: &str, id: i64, field: &str, raw: &str) -> Result<(), String> {
+    let f = cfg.tables[table].fields.get(field).filter(|f| !f.is_computed()).ok_or("unknown field")?;
+    if !exists(conn, cfg, table, id).map_err(|e| e.to_string())? {
+        return Err(format!("record #{id} does not exist"));
+    }
+    let value = field_value(conn, cfg, field, f, raw.trim())?;
+    conn.execute(&format!("UPDATE \"{}\" SET \"{field}\" = ? WHERE id = ?", cfg.sql(table)), rusqlite::params![value, id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub fn insert(

@@ -392,7 +392,7 @@ pub(super) fn record_body(
     for (child, col) in links {
         let (name, via) = cfg.link_label(child, col);
         let kids = db::fetch(conn, cfg, child, Filter::Link(col, Some(row.id)), None)?;
-        let fixed = vec![(col.to_string(), Some(row.id))];
+        let fixed = vec![(col.to_string(), Some(row.id.to_string()))];
         let title = html! {
             a.tlink href={ (cfg.base) "/t/" (child) } { (name) }
             @if let Some(v) = &via { span.via { " via " (v) } }

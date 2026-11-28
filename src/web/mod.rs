@@ -71,6 +71,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/a/{app}/delete/{table}/{id}", post(delete))
         .route("/a/{app}/link/{table}", post(link))
         .route("/a/{app}/unlink/{table}/{id}", post(unlink))
+        .route("/a/{app}/set/{table}/{id}", post(set))
         .route("/assets/{file}", get(asset))
         .route("/login", get(login_page).post(login))
         .route("/logout", post(logout))

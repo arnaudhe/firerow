@@ -151,6 +151,10 @@ pub(super) fn view_summary(cfg: &Ctx, k: &ViewKind) -> String {
         ViewKind::Split { table, rows: o, .. } => format!("List & details of {}", rows(table, o)),
         ViewKind::Columns { path: p, .. } => format!("Columns: {}", path(p)),
         ViewKind::Tree { path: p, .. } => format!("Tree: {}", path(p)),
+        ViewKind::Board { table, column, rows: o, .. } => {
+            let by = cfg.tables[table].fields[column.as_str()].label_or(column).to_lowercase();
+            format!("Board of {} by {by}", rows(table, o))
+        }
     }
 }
 
@@ -160,6 +164,7 @@ pub(super) fn view_icon(k: &ViewKind) -> &'static str {
         ViewKind::Columns { .. } => ICON_VIEW_COLUMNS,
         ViewKind::Tree { .. } => ICON_VIEW_TREE,
         ViewKind::Split { .. } => ICON_VIEW_SPLIT,
+        ViewKind::Board { .. } => ICON_VIEW_BOARD,
     }
 }
 
@@ -183,6 +188,9 @@ pub(super) async fn view_page(
             columns_view(cfg, &conn, &name, &steps, fields, q.sel.as_deref())?
         }
         ViewKind::Split { table, fields, rows } => split_view(cfg, &conn, &name, table, fields, rows, &q)?,
+        ViewKind::Board { table, column, fields, rows } => {
+            board_view(cfg, &conn, &Board { table, column, fields, rows }, &here)?
+        }
         ViewKind::Tree { path, fields, max_depth } => {
             let steps = cfg.resolve_path(path)?;
             tree_view(cfg, &conn, &steps, fields, *max_depth, &here)?
@@ -403,7 +411,7 @@ pub(super) fn root_of<'a>(steps: &'a [Step], rec: &'a Option<String>) -> (Filter
 /// Filter and fixed values for the rows of `step` under the row `id` of the previous step.
 pub(super) fn under(step: &Step, id: i64) -> (Filter<'_>, Fixed) {
     let col = step.link.as_deref().unwrap_or("parent_id");
-    (Filter::Link(col, Some(id)), vec![(col.to_string(), Some(id))])
+    (Filter::Link(col, Some(id)), vec![(col.to_string(), Some(id.to_string()))])
 }
 
 /// Name of the rows of a step: the table label for the first step, else the
@@ -653,4 +661,72 @@ pub(super) async fn record_page(
         return Ok(body.into_response());
     }
     Ok(layout(&st.cfg, &viewer, Some(cfg), None, &label, body))
+}
+
+/// A board view: the table, the enum field making the columns, the fields
+/// shown on cards, and which rows.
+pub(super) struct Board<'a> {
+    table: &'a str,
+    column: &'a str,
+    fields: &'a [String],
+    rows: &'a RowOptions,
+}
+
+/// Kanban board: a column per value of an enum field (in the configured
+/// order, then "None" when the field may be empty); cards move between
+/// columns by drag and drop (`POST .../set/<table>/<id>`).
+pub(super) fn board_view(cfg: &Ctx, conn: &Connection, b: &Board, here: &str) -> Result<Markup, AppError> {
+    use rusqlite::types::Value;
+    let table = b.table;
+    let t = &cfg.tables[table];
+    let rows = db::fetch_where(conn, cfg, table, Filter::All, &b.rows.conditions(cfg, table)?, b.rows.sort())?;
+    let rels = db::relation_labels(conn, cfg, table)?;
+    let (idx, _, field) = t.fields.get_full(b.column).ok_or_else(|| anyhow::anyhow!("unknown field"))?;
+    let value_of = |r: &Row| match &r.values[idx] {
+        Value::Text(v) => Some(v.clone()),
+        _ => None,
+    };
+    // (value, label, color); None = no value.
+    let mut columns: Vec<(Option<&str>, &str, &str)> =
+        field.options().into_iter().map(|o| (Some(o.value), o.label, o.color)).collect();
+    if !field.required || rows.iter().any(|r| value_of(r).is_none()) {
+        columns.push((None, "None", "gray"));
+    }
+    let shown: Vec<usize> = b.fields.iter().filter_map(|f| t.fields.get_index_of(f)).collect();
+    let set_url = format!("{}/set/{table}/{{id}}", cfg.base);
+    Ok(html! {
+        div.board data-set=(set_url) data-field=(b.column) {
+            @for (value, label, color) in &columns {
+                @let cards: Vec<&Row> = rows.iter().filter(|r| value_of(r).as_deref() == *value).collect();
+                div.board-col data-value=(value.unwrap_or("")) style={ "--c:" (color_css(color)) } {
+                    div.board-head {
+                        @if value.is_some() { (badge(label, color)) } @else { span.muted { (label) } }
+                        span.pill { (cards.len()) }
+                    }
+                    ul.board-cards {
+                        @for r in &cards {
+                            li.board-card data-id=(r.id) draggable=[cfg.write.then_some("true")] {
+                                a.board-link href={ (cfg.base) "/t/" (table) "/" (r.id) } draggable="false" { (r.display()) }
+                                @if !shown.is_empty() {
+                                    div.item-meta {
+                                        @for i in &shown {
+                                            @if r.values[*i] != Value::Null {
+                                                @let (name, f) = t.fields.get_index(*i).unwrap();
+                                                span.meta {
+                                                    @if f.kind != FieldType::Enum { span.k { (f.label_or(name)) } }
+                                                    (render::value(cfg, table, r, *i, &rels, false))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    @let fixed = vec![(b.column.to_string(), value.map(String::from))];
+                    div.col-foot { (create_form(cfg, conn, table, &fixed, here)?) }
+                }
+            }
+        }
+    })
 }

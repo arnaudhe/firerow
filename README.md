@@ -21,7 +21,7 @@ single Rust binary — styles, scripts and icon included.
   counts and sums — all computed in SQL, so you can sort, filter and group on
   them.
 - **Views**: tables with sorting, filtering and grouping, Finder-like columns,
-  list & details (split), trees.
+  list & details (split), trees, kanban boards with drag and drop.
 - **Records**: details in a modal, create / edit / delete (with a cascade
   preview), link / unlink related rows.
 - **Several apps** in one instance, each with its own tables, views, users,
@@ -199,6 +199,7 @@ fields:
 | `split` | all rows of a `table` on the left, the selected record on the right (alias `details`) |
 | `columns` | Finder-like columns along a `path`; selecting a row shows its children next; the last column opens records |
 | `tree` | a nested tree along a `path` (recursion up to `max_depth`) |
+| `board` | kanban: a column per value of an enum `column`; drag cards to change the value |
 
 **Paths** (`columns`, `tree`): each step follows `parent` or a relation from the
 previous one — `event` (found automatically when there is a single link) or
@@ -206,6 +207,16 @@ previous one — `event` (found automatically when there is a single link) or
 
 **Fields shown under items** (`columns`, `tree`, `split`): `fields: { site: [city] }`
 per table, or a list for `split`.
+
+**Boards** (`board`): one column per value of the stored enum field `column`
+(in the order of its `values`, then "None" when the field may be empty), with
+`fields` on the cards and `filter` / `sort` like lists. Dragging a card to
+another column saves its new value; each column's Create button presets it.
+Read-only users get no drag and drop.
+
+```yaml
+pipeline: { type: board, table: event, column: status, fields: [category, starts_at], sort: starts_at }
+```
 
 **Rows of `list` and `split` views:**
 

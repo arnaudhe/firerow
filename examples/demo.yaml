@@ -139,6 +139,15 @@ apps:
         sort: last_name
         group: access
 
+      pipeline:
+        title: Pipeline
+        description: Drag events between statuses.
+        type: board               # kanban: a column per value of an enum field
+        table: event
+        column: status
+        fields: [category, starts_at, city]
+        sort: starts_at
+
       events:
         title: All events
         type: list

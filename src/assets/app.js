@@ -38,6 +38,55 @@ function initSearch(root) {
   });
 }
 
+// Boards: drag a card to another column to change its value. The card moves
+// at once; on failure the page reloads to show the real state.
+function initBoards(root) {
+  root.querySelectorAll('.board[data-set]').forEach(board => {
+    let dragged = null;
+    const counts = () => board.querySelectorAll('.board-col').forEach(col => {
+      col.querySelector('.board-head .pill').textContent = col.querySelectorAll('li.board-card').length;
+    });
+    board.addEventListener('dragstart', e => {
+      const card = e.target.closest && e.target.closest('li.board-card[draggable=true]');
+      if (!card) return;
+      dragged = card;
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', card.dataset.id);
+      card.classList.add('dragging');
+    });
+    board.addEventListener('dragend', () => {
+      if (dragged) dragged.classList.remove('dragging');
+      dragged = null;
+      board.querySelectorAll('.board-col.drop').forEach(c => c.classList.remove('drop'));
+    });
+    board.querySelectorAll('.board-col').forEach(col => {
+      col.addEventListener('dragover', e => {
+        if (!dragged) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        col.classList.add('drop');
+      });
+      col.addEventListener('dragleave', e => { if (!col.contains(e.relatedTarget)) col.classList.remove('drop'); });
+      col.addEventListener('drop', async e => {
+        e.preventDefault();
+        col.classList.remove('drop');
+        const card = dragged;
+        if (!card || card.closest('.board-col') === col) return;
+        col.querySelector('.board-cards').prepend(card);
+        counts();
+        const body = new URLSearchParams({ _field: board.dataset.field, _value: col.dataset.value });
+        try {
+          const res = await fetch(board.dataset.set.replace('{id}', card.dataset.id), { method: 'POST', body });
+          if (!res.ok) throw new Error(await res.text());
+        } catch (err) {
+          alert(err.message || 'Could not move the card.');
+          location.reload();
+        }
+      });
+    });
+  });
+}
+
 function initTables(root) {
 root.querySelectorAll('.tcard').forEach(card => {
   const tbody = card.querySelector('tbody');
@@ -68,6 +117,7 @@ root.querySelectorAll('.tcard').forEach(card => {
 initColumns(document);
 initTables(document);
 initSearch(document);
+initBoards(document);
 
 // Record details open in a modal; the URL keeps `?open=<record>` so that a
 // reload, or a form submitted from the modal, shows it again.
@@ -80,7 +130,7 @@ if (dlg) {
     const links = root.matches && root.matches('a[href]') ? [root] : [];
     root.querySelectorAll && links.push(...root.querySelectorAll('a[href]'));
     links.forEach(a => {
-      if (a.matches('.card-item, .open, [data-full]')) return; // items and buttons have their own icon
+      if (a.matches('.card-item, .open, .board-link, [data-full]')) return; // items and buttons have their own icon
       const u = new URL(a.href, location.href);
       if (u.origin === location.origin && RECORD.test(u.pathname)) a.classList.add('rec');
     });

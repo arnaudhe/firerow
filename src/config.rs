@@ -415,6 +415,18 @@ pub enum ViewKind {
         #[serde(flatten)]
         rows: RowOptions,
     },
+    /// Kanban board: one column per value of an enum field; cards are moved
+    /// between columns by drag and drop.
+    Board {
+        table: String,
+        /// The enum field whose values make the columns.
+        column: String,
+        /// Fields shown on the cards.
+        #[serde(default)]
+        fields: Vec<String>,
+        #[serde(flatten)]
+        rows: RowOptions,
+    },
     /// Nested tree following the path (and recursion of the last table).
     Tree {
         path: Vec<String>,
@@ -1046,8 +1058,21 @@ impl App {
                     check_fields(table, list)?;
                 }
             }
-            ViewKind::List { table, .. } | ViewKind::Split { table, .. } if !self.tables.contains_key(table) => {
+            ViewKind::List { table, .. } | ViewKind::Split { table, .. } | ViewKind::Board { table, .. }
+                if !self.tables.contains_key(table) =>
+            {
                 bail!("unknown table '{table}'");
+            }
+            ViewKind::Board { table, column, fields, rows } => {
+                check_fields(table, fields)?;
+                rows.validate(self, table)?;
+                let f = self.tables[table].fields.get(column);
+                if !f.is_some_and(|f| f.kind == FieldType::Enum && !f.is_computed()) {
+                    bail!("'column' must be a stored enum field of '{table}'");
+                }
+                if rows.group.is_some() {
+                    bail!("a board is already grouped by its 'column'");
+                }
             }
             ViewKind::Split { table, fields, rows } => {
                 check_fields(table, fields)?;

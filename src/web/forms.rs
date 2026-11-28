@@ -5,10 +5,10 @@ use super::*;
 
 /// Link columns whose value is imposed by the context of a create form:
 /// `("parent_id", Some(3))`, `("year", Some(7))`, `("parent_id", None)` (root)…
-pub(super) type Fixed = Vec<(String, Option<i64>)>;
+pub(super) type Fixed = Vec<(String, Option<String>)>;
 
-pub(super) fn fixed_value(fixed: &Fixed, col: &str) -> Option<Option<i64>> {
-    fixed.iter().find(|(c, _)| c == col).map(|(_, v)| *v)
+pub(super) fn fixed_value<'a>(fixed: &'a Fixed, col: &str) -> Option<Option<&'a str>> {
+    fixed.iter().find(|(c, _)| c == col).map(|(_, v)| v.as_deref())
 }
 
 pub(super) fn input_type(kind: FieldType) -> &'static str {
@@ -129,7 +129,7 @@ pub(super) fn record_form(
         return Ok(html! {}); // read-only user
     }
     let t = &cfg.tables[table];
-    let hidden_value = |v: Option<i64>| v.map(|v| v.to_string()).unwrap_or_default();
+    let hidden_value = |v: Option<&str>| v.unwrap_or_default().to_string();
     let recursive = t.is_recursive(table);
 
     // In a recursive table, a record cannot move under itself (or below it:
@@ -434,6 +434,26 @@ pub(super) async fn link(
     let col = form.get("_col").map(String::as_str).unwrap_or("");
     let conn = st.db();
     Ok(done(&back, db::set_link(&conn, cfg, &table, row, col, Some(to))))
+}
+
+/// Set one field `_field` of a row to `_value` (a board card dropped in
+/// another column). Called by fetch: answers 204, or 400 with the reason.
+pub(super) async fn set(
+    State(st): St,
+    Path((app, table, id)): Path<(String, String, i64)>,
+    Form(form): Form<Vec<(String, String)>>,
+) -> Response {
+    let Some(cfg) = st.cfg.apps.get(&app).filter(|a| a.tables.contains_key(&table)) else {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    };
+    let form: HashMap<String, String> = form.into_iter().collect();
+    let field = form.get("_field").map(String::as_str).unwrap_or("");
+    let value = form.get("_value").map(String::as_str).unwrap_or("");
+    let res = db::set_field(&st.db(), cfg, &table, id, field, value);
+    match res {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    }
 }
 
 /// Clear the link column `_col` of a row.
