@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Convert a CSV file into firerow seed YAML (stdlib only).
 
-    python3 csv2seed.py sites.csv --app org --table site --id-column code > seed.yaml
+    python3 scripts/seed/csv2seed.py sites.csv --app org --table site --id-column code > seed.yaml
 
 The header row gives the field names. Empty cells are left out. Options:
   --id-column COL      use COL as the seed key (`_id`), for later references

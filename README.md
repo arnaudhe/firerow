@@ -275,23 +275,23 @@ org:                                    # app
 ```
 
 `_id` names a row; `_parent` and relation fields refer to rows by name (defined
-earlier). `examples/csv2seed.py` converts a CSV file to this format:
+earlier). `scripts/seed/csv2seed.py` converts a CSV file to this format:
 
 ```bash
-python3 examples/csv2seed.py sites.csv --app org --table site --id-column code > seed.yaml
-python3 examples/csv2seed.py years.csv --app org --table year --id-column year --keep-id | tail -n +2 >> seed.yaml
+python3 scripts/seed/csv2seed.py sites.csv --app org --table site --id-column code > seed.yaml
+python3 scripts/seed/csv2seed.py years.csv --app org --table year --id-column year --keep-id | tail -n +2 >> seed.yaml
 ```
 
 (`--parent-column`, `--rename OLD=NEW`, `--skip COL`; delimiter and Excel BOM
 are handled.)
 
-`examples/dir2seed.py` builds it from a directory tree, one table per depth
+`scripts/seed/dir2seed.py` builds it from a directory tree, one table per depth
 (the folder name fills a field); links can point to any ancestor, standalone
 tables (like years) are deduplicated, and `--recursive`, `--files` and `--set`
 cover family trees, files and required values:
 
 ```bash
-python3 examples/dir2seed.py venues --app org --level site:name --level year:year:- \
+python3 scripts/seed/dir2seed.py venues --app org --level site:name --level year:year:- \
     --level "event:title:parent=site,year=year" --set event.status=planned > seed.yaml
 ```
 
@@ -417,6 +417,8 @@ cargo run -- --help
 | `src/web/api.rs` | the JSON API and its token authentication |
 | `src/web/session.rs`, `src/web/assets.rs` | login / logout; assets and icons |
 | `src/assets/` | `app.css`, `app.js`, `themes/*.css`, `icon.svg` — compiled into the binary, served under `/assets/` with a content hash |
+| `scripts/smoke.sh` | end-to-end test of the demo (pages, actions, rights, API) |
+| `scripts/seed/` | `csv2seed.py`, `dir2seed.py`: seed YAML from CSV files or a directory tree |
 
 Every redirect target taken from a request goes through `local_path` (no
 open redirect), and POST requests from another origin are refused.

@@ -8,7 +8,7 @@ Each depth of folders is a table; the folder name fills one field:
         2026/                      -> year  (year)     one row per distinct year
           Salon du velo/           -> event (title)    child of the site, linked to the year
 
-    python3 dir2seed.py venues --app org \\
+    python3 scripts/seed/dir2seed.py venues --app org \\
         --level site:name \\
         --level year:year:- \\
         --level "event:title:parent=site,year=year" \\
