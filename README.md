@@ -195,6 +195,7 @@ only the last three.
 | numbers | `add` `sub` `mul` `div` `mod` `round` | `{ div: [$attendees, $days] }`, `{ round: [$x, 2] }` |
 | comparisons | `eq` `ne` `lt` `le` `gt` `ge`, `in`, `empty` | `{ lt: [$due, $today] }`, `{ in: [$status, [todo, doing]] }`, `{ empty: $owner }` |
 | logic | `and` `or` `not`, `if`, `coalesce` | `{ if: [$late, late, ok] }`, `{ coalesce: [$days, 1] }` (first non-empty) |
+| dates | `year` `month` `day` (numbers) | `{ year: $birth }`, `{ eq: [{ month: $due }, { month: $today }] }` |
 | text | `concat`, `format` | `{ concat: [$key, "-", $number] }`, `{ format: "{first} {last}" }` |
 | linked rows | `count` `sum` `mean` `min` `max` | `{ count: event }`, `{ sum: event.attendees }`, `{ sum: { of: issue.assignee, value: $points, where: { eq: [$status, done] } } }` |
 
@@ -207,7 +208,7 @@ of what they are compared or combined with (`{ eq: [$status, dnoe] }` is refused
 when `dnoe` is not a value of `status`; `2026-12-01` against a date is a date).
 
 - Dates: `add: [$due, 7]` and `sub: [$due, 7]` give dates, `sub: [$end, $start]`
-  a number of days (same for datetimes).
+  a number of days (same for datetimes); `year`, `month` and `day` give numbers.
 - `concat` and `format` turn anything into text (a link shows the linked row's
   label); empty parts are left empty.
 - An empty value propagates (`$a / $b` is empty when `$b` is empty or 0); in a
@@ -311,8 +312,8 @@ active:
   late:    { type: list, table: issue, filter: $late }
   ```
 
-  A single key that is a keyword is read as an expression: to filter on a field
-  named like a keyword (`count`), write `{ eq: [$count, 3] }`.
+  A single key that is a keyword (and not a field of the table) is read as an
+  expression: `{ year: 2026 }` filters on a field `year` when there is one.
 - `group` adds an "All" tab plus one per value, with counts (enum order and
   badges, numbers in order, "None" last). The selected group is in the URL.
 - In a `list`, `columns` lists fields; the row label and the parent come first

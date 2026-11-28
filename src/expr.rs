@@ -84,6 +84,9 @@ pub enum Op {
     If,
     Coalesce,
     Concat,
+    Year,
+    Month,
+    Day,
     // Set by the type checker in place of `add` / `sub` on dates.
     DateAdd,
     DateSub,
@@ -115,6 +118,9 @@ const OPS: &[(&str, Op)] = &[
     ("if", Op::If),
     ("coalesce", Op::Coalesce),
     ("concat", Op::Concat),
+    ("year", Op::Year),
+    ("month", Op::Month),
+    ("day", Op::Day),
 ];
 
 const AGGS: &[(&str, AggOp)] =
@@ -147,7 +153,7 @@ impl Op {
             Op::Add | Op::Mul | Op::And | Op::Or | Op::Coalesce => (2, usize::MAX),
             Op::Concat => (1, usize::MAX),
             Op::Round => (1, 2),
-            Op::Empty | Op::Not => (1, 1),
+            Op::Empty | Op::Not | Op::Year | Op::Month | Op::Day => (1, 1),
             Op::If => (3, 3),
             _ => (2, 2),
         }
@@ -216,9 +222,7 @@ fn parse_call(k: &str, arg: &Yaml) -> Result<Expr> {
         bail!("unknown keyword (one of {})", keywords());
     };
     let args = match arg {
-        Yaml::Sequence(items) if *op != Op::Empty && *op != Op::Not => {
-            items.iter().map(parse).collect::<Result<Vec<_>>>()?
-        }
+        Yaml::Sequence(items) => items.iter().map(parse).collect::<Result<Vec<_>>>()?,
         one => vec![parse(one)?],
     };
     let (min, max) = op.arity();
@@ -325,12 +329,14 @@ pub fn parse_formula(f: &str) -> Result<Expr> {
 /// `{ field: value, … }` (all conditions must hold):
 /// a value, a list of values, `null` (empty), `{ not: … }`, or
 /// `{ lt: … }` and the other comparisons; `count(<table>)` as a field
-/// counts linked rows. A single key that is a keyword is an expression.
-pub fn parse_filter(v: &Yaml) -> Result<Expr> {
+/// counts linked rows. A single key that is a keyword, and not a field
+/// (`is_field`), is an expression.
+pub fn parse_filter(v: &Yaml, is_field: impl Fn(&str) -> bool) -> Result<Expr> {
     let Yaml::Mapping(m) = v else { return parse(v) };
     if m.len() == 1
         && let Some(k) = m.keys().next().and_then(Yaml::as_str)
         && is_keyword(k)
+        && !is_field(k)
     {
         return parse(v);
     }
@@ -913,6 +919,17 @@ impl<'a> Checker<'a> {
                 }
                 Ok(Type::Text)
             }
+            Op::Year | Op::Month | Op::Day => {
+                if is_literal(&args[0]) {
+                    literal_as(&mut args[0], &Type::Date)?;
+                } else {
+                    let t = self.check(&mut args[0], table)?;
+                    if !matches!(t, Type::Date | Type::Datetime) {
+                        bail!("takes a date or a datetime, got {} ({})", t.describe(), short(&args[0]));
+                    }
+                }
+                Ok(Type::Number)
+            }
             // Already checked (a computed field checked again, e.g. from a filter).
             Op::DateAdd | Op::DateSub | Op::DateDiff | Op::DatetimeAdd | Op::DatetimeSub | Op::DatetimeDiff => {
                 let date =
@@ -1091,6 +1108,9 @@ pub fn sql(app: &App, e: &Expr, table: &str, depth: usize) -> String {
                 let f = if *op == Op::DateSub { "date" } else { "datetime" };
                 format!("{f}({}, CAST(-({}) AS TEXT) || ' days')", sub(&a[0]), sub(&a[1]))
             }
+            Op::Year => format!("CAST(strftime('%Y', {}) AS INTEGER)", sub(&a[0])),
+            Op::Month => format!("CAST(strftime('%m', {}) AS INTEGER)", sub(&a[0])),
+            Op::Day => format!("CAST(strftime('%d', {}) AS INTEGER)", sub(&a[0])),
             Op::DateDiff => format!("CAST(julianday({}) - julianday({}) AS INTEGER)", sub(&a[0]), sub(&a[1])),
             Op::DatetimeDiff => format!("(julianday({}) - julianday({}))", sub(&a[0]), sub(&a[1])),
         },
@@ -1254,7 +1274,7 @@ pub fn label_sql(app: &App, table: &str, depth: usize) -> String {
 
 /// Parses and checks a view filter on `table` (also used by the API).
 pub fn filter(app: &App, table: &str, v: &Yaml) -> Result<Expr> {
-    let mut e = parse_filter(v)?;
+    let mut e = parse_filter(v, |k| app.tables[table].fields.contains_key(k))?;
     check_filter(app, table, &mut e)?;
     Ok(e)
 }
@@ -1262,20 +1282,6 @@ pub fn filter(app: &App, table: &str, v: &Yaml) -> Result<Expr> {
 /// Checks a filter: a condition on rows of `table`.
 pub fn check_filter(app: &App, table: &str, e: &mut Expr) -> Result<()> {
     Checker::new(app).condition(e, table)
-}
-
-/// Like `filter`, explaining a keyword that is also a field name of `table`
-/// (`{ count: 3 }` is the keyword: `{ eq: [$count, 3] }` filters on the field).
-pub fn view_filter(app: &App, table: &str, v: &Yaml) -> Result<Expr> {
-    filter(app, table, v).map_err(|e| {
-        let clash = v.as_mapping().filter(|m| m.len() == 1).and_then(|m| m.keys().next()).and_then(Yaml::as_str);
-        match clash {
-            Some(k) if is_keyword(k) && app.tables[table].fields.contains_key(k) => {
-                anyhow!("{e:#} ('{k}' is read as the keyword; to filter on the field '{k}', write {{ eq: [${k}, …] }})")
-            }
-            _ => e,
-        }
-    })
 }
 
 #[cfg(test)]
@@ -1329,7 +1335,7 @@ mod tests {
 
     #[test]
     fn filter_shorthand() {
-        let f = |s: &str| parse_filter(&y(s)).unwrap();
+        let f = |s: &str| parse_filter(&y(s), |k| k == "year").unwrap();
         let r = |n: &str| Expr::Ref(n.into());
         assert_eq!(f("{ a: 1 }"), Expr::Call(Op::Eq, vec![r("a"), Expr::Number(1.0)]));
         assert_eq!(f("{ a: null }"), Expr::Call(Op::Empty, vec![r("a")]));
@@ -1340,6 +1346,9 @@ mod tests {
         // A single keyword is an expression.
         assert!(matches!(f("{ or: [{ empty: $a }, { eq: [$b, 1] }] }"), Expr::Call(Op::Or, _)));
         assert_eq!(f("$late"), r("late"));
+        // A field named like a keyword is a field.
+        assert_eq!(f("{ year: 2 }"), Expr::Call(Op::Eq, vec![r("year"), Expr::Number(2.0)]));
+        assert!(matches!(f("{ month: 2 }"), Expr::Call(Op::Month, _)));
     }
 }
 
@@ -1388,6 +1397,10 @@ apps:
           who: { compute: { concat: [$assignee, " / ", $assignee.nick] } }
           mine: { compute: { eq: [$assignee, $me] } }
           link: { type: url, compute: "https://x.example/?q={title}" }
+          due_year: { compute: { year: $due } }
+          due_month: { compute: { month: $due } }
+          due_day: { compute: { day: [$due] } }
+          today_day: { compute: { day: $now } }
       note:
         fields:
           text: { type: string, default: "(none)" }
@@ -1466,6 +1479,14 @@ apps:
         assert_eq!([col(0, "who"), col(2, "who")], ["Ann / ", "Bob (bb) / bb"]);
         assert_eq!(col(0, "label"), "A-1 T");
         assert_eq!(col(0, "link"), "https://x.example/?q=T");
+        // year, month, day: numbers (empty for an empty date).
+        let due = chrono::NaiveDate::parse_from_str(&day(-2), "%Y-%m-%d").unwrap();
+        use chrono::Datelike;
+        assert_eq!(
+            [col(0, "due_year"), col(0, "due_month"), col(0, "due_day")],
+            [due.year().to_string(), due.month().to_string(), due.day().to_string()]
+        );
+        assert_eq!(col(0, "today_day"), chrono::Local::now().day().to_string());
 
         let ms = rows(&conn, &cfg, "member", None);
         assert_eq!([ms[0]["label"].as_str(), ms[1]["label"].as_str()], ["Ann", "Bob (bb)"]); // display: an `if`
@@ -1480,6 +1501,14 @@ apps:
         assert_eq!(keys("{ due: { gt: $today } }"), ["A-2", "A-4"]);
         assert_eq!(keys("{ or: [{ empty: $points }, { in: [$status, [done]] }] }"), ["A-3", "A-4"]);
         assert_eq!(keys("{ status: { not: [todo, done] } }"), ["A-1"]);
+        let month = |d: &str| d[5..7].to_string();
+        let want: Vec<&str> = [("A-1", -2), ("A-2", 3), ("A-3", -5), ("A-4", 30)]
+            .into_iter()
+            .filter(|(_, o)| month(&day(*o)) == month(&day(0)))
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(keys("{ eq: [{ month: $due }, { month: $today }] }"), want);
+        assert_eq!(keys("{ gt: [{ year: $due }, 2000] }").len(), 4);
         assert_eq!(keys("{ health: soon }"), ["A-2", "A-3"]); // A-3 is done, so not late
         let names =
             |f: &str| rows(&conn, &cfg, "member", Some(f)).iter().map(|r| r["name"].clone()).collect::<Vec<_>>();

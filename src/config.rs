@@ -702,8 +702,7 @@ impl App {
                     bail!("view '{vname}': unknown table '{table}'");
                 }
                 if let Some(f) = &rows.filter {
-                    let e =
-                        crate::expr::view_filter(self, table, f).with_context(|| format!("view '{vname}': filter"))?;
+                    let e = crate::expr::filter(self, table, f).with_context(|| format!("view '{vname}': filter"))?;
                     filters.push((vname.clone(), e));
                 }
             }
@@ -1079,11 +1078,8 @@ mod tests {
             ("      t: { fields: { d: date, c: { compute: { lt: [$d, 3] } } } }", "", "'3' is not a date"),
             (BASE, "      v: { type: list, table: event, filter: $n }", "expected a condition"),
             (BASE, "      v: { type: list, table: event, filter: { n: { lt: x } } }", "'x' is not a number"),
-            (
-                "      t: { fields: { count: number } }",
-                "      v: { type: list, table: t, filter: { count: 3 } }",
-                "read as the keyword",
-            ),
+            ("      t: { fields: { x: string, c: { compute: { year: $x } } } }", "", "takes a date or a datetime"),
+            ("      t: { fields: { c: { compute: { month: 2026-02-30 } } } }", "", "not a date"),
             (
                 "      t: { fields: { s: { type: enum, values: [todo, done] } } }",
                 "      v: { type: board, table: t, column: s, filter: { s: dnoe } }",
@@ -1104,6 +1100,16 @@ mod tests {
             let e = err(tables, views);
             assert!(e.contains(want), "for:\n{tables}\n{views}\nwant '{want}' in: {e}");
         }
+    }
+
+    #[test]
+    fn a_field_named_like_a_keyword_is_a_field() {
+        // `{ count: 3 }` filters on the field `count`; `year`, `month`, `day` too.
+        let tables = "      t: { fields: { count: number, year: number, d: date } }";
+        let views = "      a: { type: list, table: t, filter: { count: 3 } }\n      b: { type: list, table: t, filter: { year: 2026 } }";
+        assert!(load(tables, views).is_ok());
+        let views = "      c: { type: list, table: t, filter: { eq: [{ year: $d }, $year] } }";
+        assert!(load(tables, views).is_ok());
     }
 
     #[test]
