@@ -56,6 +56,7 @@ pub(super) fn value(cfg: &Ctx, table: &str, row: &Row, i: usize, rels: &RelLabel
                 html! { span.ext title=(t) { (short) } }
             }
         }
+        (_, Value::Integer(b)) if f.kind == FieldType::Bool => html! { (if *b != 0 { "Yes" } else { "No" }) },
         (_, Value::Text(t)) if f.kind == FieldType::Datetime => {
             html! { (t.strip_suffix(":00").filter(|s| s.len() == 16).unwrap_or(t)) }
         }
@@ -92,18 +93,6 @@ pub(super) fn record_fields(cfg: &Ctx, conn: &Connection, table: &str, row: &Row
             }
         }
     })
-}
-
-/// Fields that make up the row label (`display: "{name}"`, or the first field
-/// without `display`): redundant next to the label column.
-pub(super) fn label_fields(t: &crate::config::Table) -> Vec<&str> {
-    match &t.display {
-        None => t.fields.keys().next().map(|k| vec![k.as_str()]).unwrap_or_default(),
-        Some(d) => match d.strip_prefix('{').and_then(|r| r.strip_suffix('}')) {
-            Some(f) if !f.contains(['{', '}']) => vec![f],
-            _ => vec![],
-        },
-    }
 }
 
 /// A column of a table card.
@@ -168,7 +157,7 @@ pub(super) fn table_card(
     let t = &cfg.tables[table];
     let unlink = unlink.filter(|_| cfg.write);
     let rels = db::relation_labels(conn, cfg, table)?;
-    let skip = label_fields(t);
+    let skip: Vec<&str> = cfg.label_field(table).into_iter().collect();
     let field_name = |i: usize| t.fields.get_index(i).unwrap().0.as_str();
     let cols = table_columns(t, columns, hide);
     let has_label = cols.contains(&Col::Label);

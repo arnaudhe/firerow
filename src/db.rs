@@ -6,7 +6,8 @@ use anyhow::{Context, Result};
 use chrono::{NaiveDate, NaiveDateTime};
 use rusqlite::{Connection, OptionalExtension, params_from_iter, types::Value};
 
-use crate::config::{App, Condition, Field, FieldType};
+use crate::config::{App, Field, FieldType};
+use crate::expr::{Expr, alias, field_sql, label_sql};
 
 /// One row of a configured table. `values` follow the order of the table fields.
 #[derive(Debug, Clone)]
@@ -39,6 +40,7 @@ fn column_def(cfg: &App, name: &str, f: &Field) -> String {
         FieldType::String | FieldType::Date | FieldType::Datetime | FieldType::Enum | FieldType::Url => {
             format!("\"{name}\" TEXT")
         }
+        FieldType::Bool => format!("\"{name}\" INTEGER"),
         FieldType::Relation => format!(
             "\"{name}\" INTEGER REFERENCES \"{}\"(id) ON DELETE SET NULL",
             cfg.sql(f.table.as_deref().unwrap_or_default())
@@ -64,141 +66,19 @@ pub fn register_functions(conn: &Connection) -> Result<()> {
             Ok(Some(urlencoding::encode(&s).into_owned()))
         },
     )?;
+    // The user of the current request, for `$me` (see `set_user`).
+    conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS firerow_session (user TEXT)")?;
     Ok(())
 }
 
-/// Alias of the table at nesting level `depth` in generated SQL (`a0` is the
-/// queried table, `a1`, `a2`… the subqueries of lookups and sums).
-fn alias(depth: usize) -> String {
-    format!("a{depth}")
-}
-
-/// SQL expression of the field `name` of `table`, for the row available under
-/// the alias of `depth`. Stored fields are columns; computed ones are
-/// expanded (recursively: a lookup of a computed field, a formula using a
-/// lookup…). Any empty input gives an empty result (`||` and arithmetic
-/// propagate NULL). Cycles and depth are checked at load (`MAX_DEPTH`).
-fn field_sql(cfg: &App, table: &str, name: &str, depth: usize) -> String {
-    use crate::config::{Computed, Derived, Operand, Part};
-    let me = alias(depth);
-    if name == "id" {
-        return format!("{me}.id");
+/// Sets the user the next queries run for (`$me` in expressions); `None`
+/// when nobody is logged in. Call it before each request's queries.
+pub fn set_user(conn: &Connection, user: Option<&str>) -> Result<()> {
+    conn.execute("DELETE FROM temp.firerow_session", [])?;
+    if let Some(u) = user {
+        conn.execute("INSERT INTO temp.firerow_session (user) VALUES (?)", [u])?;
     }
-    let Some(f) = cfg.tables[table].fields.get(name) else { return "NULL".into() };
-    if !f.is_computed() {
-        return format!("{me}.\"{name}\"");
-    }
-    if depth > 4 * crate::config::MAX_DEPTH {
-        return "NULL".into(); // unreachable after the load checks; never loop
-    }
-    let round = |expr: String| match f.decimals {
-        Some(d) => format!("ROUND({expr}, {d})"),
-        None => expr,
-    };
-    let sub = alias(depth + 1);
-    match &f.derived {
-        Some(Derived::Lookup { link, table: target, field }) => {
-            return format!(
-                "(SELECT {} FROM \"{}\" AS {sub} WHERE {sub}.id = {me}.\"{link}\")",
-                field_sql(cfg, target, field, depth + 1),
-                cfg.sql(target)
-            );
-        }
-        Some(Derived::Count { table: other, link }) => {
-            return format!("(SELECT COUNT(*) FROM \"{}\" AS {sub} WHERE {sub}.\"{link}\" = {me}.id)", cfg.sql(other));
-        }
-        Some(Derived::Sum { table: other, link, field }) => {
-            return round(format!(
-                "(SELECT COALESCE(SUM({}), 0) FROM \"{}\" AS {sub} WHERE {sub}.\"{link}\" = {me}.id)",
-                field_sql(cfg, other, field, depth + 1),
-                cfg.sql(other)
-            ));
-        }
-        None => {}
-    }
-    let quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
-    let col = |n: &str| field_sql(cfg, table, n, depth);
-    match f.computed() {
-        Some(Computed::Format(parts)) => {
-            let items: Vec<String> = parts
-                .iter()
-                .map(|p| match p {
-                    // In a URL, literal spaces are encoded too (the rest is the author's URL).
-                    Part::Text(t) if f.kind == FieldType::Url => quote(&t.replace(' ', "%20")),
-                    Part::Text(t) => quote(t),
-                    Part::Field(n) if f.kind == FieldType::Url => {
-                        format!("firerow_urlencode({})", placeholder_sql(cfg, table, n, depth))
-                    }
-                    Part::Field(n) => placeholder_sql(cfg, table, n, depth),
-                })
-                .collect();
-            format!("({})", items.join(" || "))
-        }
-        Some(Computed::Formula(a, rest)) => {
-            let operand = |o: &Operand| match o {
-                Operand::Field(n) => col(n),
-                Operand::Number(n) => n.clone(),
-            };
-            round(match rest {
-                None => operand(&a),
-                // Division in floating point; x / 0 gives NULL in SQLite.
-                Some(('/', b)) => format!("(CAST({} AS REAL) / {})", operand(&a), operand(&b)),
-                Some((op, b)) => format!("({} {op} {})", operand(&a), operand(&b)),
-            })
-        }
-        None => "NULL".into(),
-    }
-}
-
-/// Text of a `{...}` placeholder (display or computed format) for the row
-/// under the alias of `depth`: a field, `id`, or `<link>.<field>` where the
-/// field may be `display` (the linked row's label). NULL when empty.
-fn placeholder_sql(cfg: &App, table: &str, p: &str, depth: usize) -> String {
-    match p.split_once('.') {
-        None => format!("CAST({} AS TEXT)", field_sql(cfg, table, p, depth)),
-        Some((link, field)) => {
-            let Ok((col, target)) = cfg.resolve_link(table, link, field) else { return "NULL".into() };
-            if depth >= 2 * crate::config::MAX_DEPTH {
-                return "NULL".into(); // e.g. {parent.display} in a recursive table: stop the chain
-            }
-            let (me, sub) = (alias(depth), alias(depth + 1));
-            let value = match field {
-                "display" if !cfg.tables[&target].fields.contains_key("display") => label_sql(cfg, &target, depth + 1),
-                f => format!("CAST({} AS TEXT)", field_sql(cfg, &target, f, depth + 1)),
-            };
-            format!("(SELECT {value} FROM \"{}\" AS {sub} WHERE {sub}.id = {me}.\"{col}\")", cfg.sql(&target))
-        }
-    }
-}
-
-/// Display label of the row under the alias of `depth`: the `display`
-/// template (missing parts left empty), or the first field.
-fn label_sql(cfg: &App, table: &str, depth: usize) -> String {
-    use crate::config::{Computed, Part};
-    let t = &cfg.tables[table];
-    let quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
-    let parts = match t.display.as_deref() {
-        Some(tpl) => match Computed::parse(FieldType::String, tpl) {
-            Ok(Computed::Format(parts)) => parts,
-            _ => vec![Part::Text(tpl.to_string())],
-        },
-        None => match t.fields.get_index(0) {
-            // A relation as first field shows the linked row's label.
-            Some((name, d)) if d.table.is_some() && !d.is_computed() => {
-                vec![Part::Field(format!("{name}.display"))]
-            }
-            Some((name, _)) => vec![Part::Field(name.clone())],
-            None => vec![],
-        },
-    };
-    let items: Vec<String> = parts
-        .iter()
-        .map(|p| match p {
-            Part::Text(t) => quote(t),
-            Part::Field(f) => format!("COALESCE({}, '')", placeholder_sql(cfg, table, f, depth)),
-        })
-        .collect();
-    if items.is_empty() { "''".into() } else { format!("({})", items.join(" || ")) }
+    Ok(())
 }
 
 /// Creates missing tables and columns of an app. Never drops anything.
@@ -250,19 +130,19 @@ pub fn fetch(
     filter: Filter,
     sort: Option<(&str, bool)>,
 ) -> Result<Vec<Row>> {
-    fetch_where(conn, cfg, table, filter, &[], sort)
+    fetch_where(conn, cfg, table, filter, None, sort)
 }
 
-/// Like `fetch`, with extra conditions on field values (view filters).
+/// Like `fetch`, with a condition on the rows (a checked view filter).
 pub fn fetch_where(
     conn: &Connection,
     cfg: &App,
     table: &str,
     filter: Filter,
-    conditions: &[Condition],
+    cond: Option<&Expr>,
     sort: Option<(&str, bool)>,
 ) -> Result<Vec<Row>> {
-    fetch_page(conn, cfg, table, filter, conditions, sort, None)
+    fetch_page(conn, cfg, table, filter, cond, sort, None)
 }
 
 /// A page of results: at most `limit` rows after skipping `offset`.
@@ -278,12 +158,12 @@ pub fn fetch_page(
     cfg: &App,
     table: &str,
     filter: Filter,
-    conditions: &[Condition],
+    cond: Option<&Expr>,
     sort: Option<(&str, bool)>,
     page: Option<Page>,
 ) -> Result<Vec<Row>> {
     let n = cfg.tables[table].fields.len();
-    let (mut sql, mut args) = select_sql(cfg, table, filter, conditions);
+    let (mut sql, mut args) = select_sql(cfg, table, filter, cond);
     let (sort_col, desc) = sort.unwrap_or(("id", false));
     sql.push_str(&format!(" ORDER BY \"{sort_col}\" {}, id", if desc { "DESC" } else { "ASC" }));
     if let Some(p) = page {
@@ -304,16 +184,15 @@ pub fn fetch_page(
     Ok(rows)
 }
 
-/// Number of rows matching a filter and conditions.
-pub fn count_where(conn: &Connection, cfg: &App, table: &str, filter: Filter, conditions: &[Condition]) -> Result<i64> {
-    // Wrapped, as conditions may refer to computed columns by their alias.
-    let (sql, args) = select_sql(cfg, table, filter, conditions);
+/// Number of rows matching a filter and a condition.
+pub fn count_where(conn: &Connection, cfg: &App, table: &str, filter: Filter, cond: Option<&Expr>) -> Result<i64> {
+    let (sql, args) = select_sql(cfg, table, filter, cond);
     Ok(conn.query_row(&format!("SELECT COUNT(*) FROM ({sql})"), params_from_iter(args), |r| r.get(0))?)
 }
 
 /// `SELECT id, parent_id, <fields>, __label FROM <table> AS a0 [WHERE ...]`
 /// and its bound values.
-fn select_sql(cfg: &App, table: &str, filter: Filter, conditions: &[Condition]) -> (String, Vec<Value>) {
+fn select_sql(cfg: &App, table: &str, filter: Filter, cond: Option<&Expr>) -> (String, Vec<Value>) {
     let t = &cfg.tables[table];
     let has_parent = t.parent.is_some();
     let mut cols = vec!["id".to_string()];
@@ -324,7 +203,8 @@ fn select_sql(cfg: &App, table: &str, filter: Filter, conditions: &[Condition]) 
     }));
     cols.push(format!("{} AS \"__label\"", label_sql(cfg, table, 0)));
 
-    let mut sql = format!("SELECT {} FROM \"{}\" AS {}", cols.join(", "), cfg.sql(table), alias(0));
+    let a0 = alias(0);
+    let mut sql = format!("SELECT {} FROM \"{}\" AS {a0}", cols.join(", "), cfg.sql(table));
     let mut args: Vec<Value> = vec![];
     // Conditions joined with AND (the selected columns may hold subqueries
     // with their own WHERE, so the SQL text cannot tell).
@@ -332,45 +212,20 @@ fn select_sql(cfg: &App, table: &str, filter: Filter, conditions: &[Condition]) 
     match filter {
         Filter::All => {}
         Filter::Id(id) => {
-            wheres.push("id = ?".into());
+            wheres.push(format!("{a0}.id = ?"));
             args.push(Value::Integer(id));
         }
         // `parent_id` on a table without parent: no filter.
         Filter::Link("parent_id", _) if !has_parent => {}
         Filter::Link(col, Some(id)) => {
-            wheres.push(format!("\"{col}\" = ?"));
+            wheres.push(format!("{a0}.\"{col}\" = ?"));
             args.push(Value::Integer(id));
         }
-        Filter::Link(col, None) => wheres.push(format!("\"{col}\" IS NULL")),
+        Filter::Link(col, None) => wheres.push(format!("{a0}.\"{col}\" IS NULL")),
     }
-    for c in conditions {
-        let col = match &c.count {
-            Some((child, link)) => {
-                format!("(SELECT COUNT(*) FROM \"{}\" AS a1 WHERE a1.\"{link}\" = a0.id)", cfg.sql(child))
-            }
-            None => format!("\"{}\"", c.field),
-        };
-        let vals: Vec<&String> = c.values.iter().flatten().collect();
-        let has_null = c.values.iter().any(Option::is_none);
-        let marks = vec!["?"; vals.len()].join(", ");
-        // Values are bound as text: SQLite converts them for NUMERIC/INTEGER columns.
-        let cond = match (c.negate, vals.is_empty(), has_null) {
-            (false, false, false) => format!("{col} IN ({marks})"),
-            (false, false, true) => format!("({col} IN ({marks}) OR {col} IS NULL)"),
-            (false, true, _) => format!("{col} IS NULL"),
-            (true, false, false) => format!("({col} IS NULL OR {col} NOT IN ({marks}))"),
-            (true, false, true) => format!("({col} IS NOT NULL AND {col} NOT IN ({marks}))"),
-            (true, true, _) => format!("{col} IS NOT NULL"),
-        };
-        wheres.push(cond);
-        // Counts and computed numbers have no column affinity: compare them with numbers.
-        let numeric =
-            c.count.is_some() || t.fields.get(&c.field).is_some_and(|d| d.is_computed() && d.kind == FieldType::Number);
-        args.extend(vals.into_iter().map(|v| match (numeric, v.parse::<i64>(), v.parse::<f64>()) {
-            (true, Ok(n), _) => Value::Integer(n),
-            (true, _, Ok(x)) => Value::Real(x),
-            _ => Value::Text(v.clone()),
-        }));
+    if let Some(c) = cond {
+        // An empty value counts as false.
+        wheres.push(format!("COALESCE({}, 0)", crate::expr::sql(cfg, c, table, 0)));
     }
     if !wheres.is_empty() {
         sql.push_str(" WHERE ");
@@ -701,6 +556,11 @@ fn parse_value(kind: FieldType, raw: &str) -> Result<Value, String> {
         FieldType::Date => NaiveDate::parse_from_str(raw, "%Y-%m-%d")
             .map(|d| Value::Text(d.format("%Y-%m-%d").to_string()))
             .map_err(|_| "expected a date YYYY-MM-DD".into()),
+        FieldType::Bool => match raw {
+            "1" | "true" | "yes" => Ok(Value::Integer(1)),
+            "0" | "false" | "no" => Ok(Value::Integer(0)),
+            _ => Err("expected yes or no".into()),
+        },
         FieldType::Datetime => ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"]
             .iter()
             .find_map(|fmt| NaiveDateTime::parse_from_str(raw, fmt).ok())
@@ -803,6 +663,12 @@ apps:
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
     }
 
+    /// A checked view filter, from `filter: …` in YAML.
+    fn cond(a: &App, table: &str, yaml: &str) -> anyhow::Result<Expr> {
+        let opts: crate::config::RowOptions = serde_yaml::from_str(yaml).unwrap();
+        crate::expr::filter(a, table, opts.filter.as_ref().unwrap())
+    }
+
     fn count(conn: &Connection, table: &str) -> i64 {
         conn.query_row(&format!("SELECT COUNT(*) FROM t_{table}"), [], |r| r.get(0)).unwrap()
     }
@@ -863,9 +729,8 @@ apps:
         insert(&conn, a, "event", Some(lyon), &form(&[("title", "A")])).unwrap();
 
         let names = |table: &str, yaml: &str| -> Vec<String> {
-            let opts: crate::config::RowOptions = serde_yaml::from_str(yaml).unwrap();
-            let conds = opts.conditions(a, table).unwrap();
-            fetch_where(&conn, a, table, Filter::All, &conds, None)
+            let c = cond(a, table, yaml).unwrap();
+            fetch_where(&conn, a, table, Filter::All, Some(&c), None)
                 .unwrap()
                 .iter()
                 .map(|r| show(&r.values[0]))
@@ -874,8 +739,7 @@ apps:
         assert_eq!(names("person", "filter: { count(person): 0 }"), ["Julien"]);
         assert_eq!(names("person", "filter: { count(person): { not: 0 } }"), ["Jean", "Pierre"]);
         assert_eq!(names("site", "filter: { count(event): 0 }"), ["Paris"]);
-        let bad: crate::config::RowOptions = serde_yaml::from_str("filter: { count(year): 0 }").unwrap();
-        assert!(bad.conditions(a, "site").is_err()); // year is not linked to site
+        assert!(cond(a, "site", "filter: { count(year): 0 }").is_err()); // year is not linked to site
     }
 
     #[test]
@@ -918,11 +782,14 @@ apps:
         assert_eq!(v(&rows[0], 5), "https://maps.example/?q=Le%20Z%C3%A9nith%20Nantes");
         assert_eq!(v(&rows[0], 6), "0.33");
         assert_eq!(v(&rows[0], 7), "6");
-        // Missing input (no city) or division by zero: empty.
-        assert_eq!((v(&rows[1], 4), v(&rows[1], 5), v(&rows[1], 6)), (String::new(), String::new(), String::new()));
+        // In a text, a missing part is left empty; a division by zero is empty.
+        assert_eq!(
+            (v(&rows[1], 4), v(&rows[1], 5), v(&rows[1], 6)),
+            ("Hangar ()".into(), "https://maps.example/?q=Hangar%20".into(), String::new())
+        );
         // Filter on a computed field.
-        let opts: crate::config::RowOptions = serde_yaml::from_str("filter: { double: 6 }").unwrap();
-        let rows = fetch_where(&conn, a, "site", Filter::All, &opts.conditions(a, "site").unwrap(), None).unwrap();
+        let c = cond(a, "site", "filter: { double: 6 }").unwrap();
+        let rows = fetch_where(&conn, a, "site", Filter::All, Some(&c), None).unwrap();
         assert_eq!(rows.len(), 1);
         // Computed columns are not stored.
         let cols: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('t_site')", [], |r| r.get(0)).unwrap();
@@ -996,8 +863,8 @@ apps:
         let mut bad: crate::config::Config = serde_yaml::from_str(&bad).unwrap();
         assert!(bad.finish_load().is_err());
         // Filter on a count field.
-        let opts: crate::config::RowOptions = serde_yaml::from_str("filter: { events: 0 }").unwrap();
-        let rows = fetch_where(&conn, a, "site", Filter::All, &opts.conditions(a, "site").unwrap(), None).unwrap();
+        let c = cond(a, "site", "filter: { events: 0 }").unwrap();
+        let rows = fetch_where(&conn, a, "site", Filter::All, Some(&c), None).unwrap();
         assert_eq!(rows.len(), 1);
     }
 
@@ -1157,18 +1024,6 @@ apps:
             let mut c: crate::config::Config = serde_yaml::from_str(&y).unwrap();
             assert!(c.finish_load().is_err(), "{bad}");
         }
-    }
-
-    #[test]
-    fn computed_parse() {
-        use crate::config::{Computed, FieldType, Operand};
-        assert_eq!(
-            Computed::parse(FieldType::Number, "-1 * x").unwrap(),
-            Computed::Formula(Operand::Number("-1".into()), Some(('*', Operand::Field("x".into()))))
-        );
-        assert!(Computed::parse(FieldType::Number, "a + b + c").is_err());
-        assert!(Computed::parse(FieldType::String, "no field").is_err());
-        assert!(Computed::parse(FieldType::Date, "{x}").is_err());
     }
 
     #[test]

@@ -161,6 +161,15 @@ apps:
         desc: true
         group: status             # tabs (a drop-down beyond 7 values)
 
+      upcoming:
+        title: Upcoming
+        description: Events still to come, the next one first.
+        type: list
+        table: event
+        columns: [display, status, parent, starts_at]
+        filter: { and: [{ gt: [$starts_at, $now] }, { ne: [$status, cancelled] }] }   # an expression
+        sort: starts_at
+
       active:
         title: Active events
         description: Everything not cancelled, year by year.
@@ -192,6 +201,9 @@ apps:
           kids: { count: person, label: Children }
           parent_name: { lookup: parent.name, label: Parent name }
           grandparent: { lookup: parent.parent_name, label: Grandparent }   # chained lookups (at most 5 levels)
+          age:                      # an expression: days since birth / 365.25, rounded
+            label: Age
+            compute: { round: [{ div: [{ sub: [$today, $birth] }, 365.25] }, 0] }
 
     views:
       family:

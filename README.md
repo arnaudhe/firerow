@@ -89,8 +89,8 @@ apps:
 
 ## Reference
 
-- [Apps](#apps) · [Tables and fields](#tables-and-fields) · [Labels and formats](#labels-and-formats)
-- [Computed fields](#computed-fields) · [Views](#views) · [Records](#records)
+- [Apps](#apps) · [Tables and fields](#tables-and-fields) · [Expressions](#expressions)
+- [Computed fields](#computed-fields) · [Labels](#labels) · [Views](#views) · [Records](#records)
 - [Initial data](#initial-data) · [Themes](#themes) · [Users and access](#users-and-access)
 - [JSON API](#json-api) · [Storage](#storage) · [Development](#development)
 
@@ -107,6 +107,7 @@ their links).
 | `color` | accent color: `blue`, `green`, `orange`, `purple`, `red`, `teal`, `pink`, `yellow`, `gray` (each with a dark-mode variant) or `#rrggbb` |
 | `theme` | overrides the global `theme` |
 | `users` | accounts allowed in the app (default: all, read-write): `[alice, bob]`, or `{ alice: write, bob: read }` |
+| `me` | the row of the logged-in user, for `$me`: `member.login` is the row of `member` whose `login` is the account name |
 
 ### Tables and fields
 
@@ -129,6 +130,7 @@ person:
 | `enum` (`select`, `category`) | the value | drop-down, colored badge |
 | `url` | text | clickable link (new tab); only `http(s)`, `https://` added if missing |
 | `relation` | id of a row of `table:` | drop-down, link to the row |
+| `bool` | — (computed fields only) | Yes / No |
 
 **Enums** take `values`, each `draft` or `{ value: draft, label: Draft, color: gray }`
 (same colors as apps; automatic when omitted).
@@ -146,53 +148,96 @@ names the rows pointing to a record through the relation, shown on that record
 year: { type: relation, table: year, reverse: Events of the year }
 ```
 
-### Labels and formats
+### Expressions
 
-In `display` templates and `compute` formats, `{field}` and `{id}` refer to the
-row, and `{link.field}` to a linked row — the link being `parent`, the parent
-table's name, or a relation field; the field may be `display` (the linked row's
-label):
+Computed fields, labels and view filters are **expressions**, written in YAML
+and checked when the config is loaded (a mistake stops the startup with the
+exact place). They become SQL, so computed values can be sorted, filtered and
+grouped like stored ones.
 
-```yaml
-event:
-  display: "{title} | {parent.display} | {year.display}"   # "Salon | Halle (Lyon) | 2026"
-```
+**References.** A string starting with `$` is read when the expression is
+computed; everything else is literal (`done`, `7`, `2026-12-01`; `$$` for a
+real `$`):
 
-`{year}` alone is the raw value (the linked id). Labels are computed in SQL and
-can chain (a recursive `"{name} < {parent.display}"` walks up the lineage, with
-a bounded depth). Empty parts of a `display` are left empty. Without
-`display`, the label is the first field, or the linked row's label when that
-field is a relation.
+| | |
+|---|---|
+| `$field` | a field of the row (stored or computed) |
+| `$id`, `$display` | the row's id, its label |
+| `$parent.name`, `$project.key` | a field of a linked row, through the parent (`parent` or the parent table's name) or a relation field; chains up to 5 links (`$parent.parent.name`) |
+| `$parent`, `$project` | the linked row itself: its id in a comparison, its label in a text |
+| `$today`, `$now` | the current date, date and time |
+| `$me` | the row of the logged-in user (`me:` on the app) |
+
+**Keywords.** A node is a mapping with a single key; its arguments are a list
+(or a single value):
+
+| | keywords | example |
+|---|---|---|
+| numbers | `add` `sub` `mul` `div` `mod` `round` | `{ div: [$attendees, $days] }`, `{ round: [$x, 2] }` |
+| comparisons | `eq` `ne` `lt` `le` `gt` `ge`, `in`, `empty` | `{ lt: [$due, $today] }`, `{ in: [$status, [todo, doing]] }`, `{ empty: $owner }` |
+| logic | `and` `or` `not`, `if`, `coalesce` | `{ if: [$late, late, ok] }`, `{ coalesce: [$days, 1] }` (first non-empty) |
+| text | `concat`, `format` | `{ concat: [$key, "-", $number] }`, `{ format: "{first} {last}" }` |
+| linked rows | `count` `sum` `mean` `min` `max` | `{ count: event }`, `{ sum: event.attendees }`, `{ sum: { of: issue.assignee, value: $points, where: { eq: [$status, done] } } }` |
+
+In `of`, the linked table is written like a view path step (`issue.assignee`
+when several relations lead here); in `value` and `where`, `$` refers to the
+linked row.
+
+**Types** are checked: fields are never converted, and literals take the type
+of what they are compared or combined with (`{ eq: [$status, dnoe] }` is refused
+when `dnoe` is not a value of `status`; `2026-12-01` against a date is a date).
+
+- Dates: `add: [$due, 7]` and `sub: [$due, 7]` give dates, `sub: [$end, $start]`
+  a number of days (same for datetimes).
+- `concat` and `format` turn anything into text (a link shows the linked row's
+  label); empty parts are left empty.
+- An empty value propagates (`$a / $b` is empty when `$b` is empty or 0); in a
+  condition it counts as false. Over no rows, `count` and `sum` give 0, `mean`,
+  `min` and `max` are empty.
+
+Field names `parent`, `display`, `today`, `now` and `me` are reserved (`$`
+would be ambiguous), as are `id` and `parent_id`.
 
 ### Computed fields
 
-Computed fields are not stored: they are SQL expressions, so they can be shown,
-sorted, filtered and grouped like any field, and are left out of forms.
+Computed fields are not stored and are left out of forms; their type comes from
+the expression (`type:` may confirm it, `type: url` makes a text a link).
 
 ```yaml
 fields:
-  fullname: { type: string, compute: "{first_name} {last_name}" }
-  map:      { type: url,    compute: "https://www.openstreetmap.org/search?query={name} {city}" }
-  per_day:  { type: number, compute: "attendees / days", decimals: 0 }
-  city:     { lookup: parent.city }           # a field of the linked row
-  events:   { count: event }                  # number of linked rows
-  total:    { sum: event.attendees }          # sum of a number over them
+  fullname: { compute: "{first_name} {last_name}" }                      # a template
+  map:      { type: url, compute: "https://www.openstreetmap.org/search?query={name} {city}" }
+  per_day:  { compute: { div: [$attendees, $days] }, decimals: 0 }
+  late:     { compute: { and: [{ lt: [$due, $today] }, { ne: [$status, done] }] } }   # a condition: Yes / No
+  health:   { compute: { if: [$late, late, { if: [{ le: [$due, { add: [$today, 7] }] }, soon, ok] }] } }
+  city:     { lookup: parent.city }           # short for compute: $parent.city
+  events:   { count: event }                  # short for compute: { count: event }
+  total:    { sum: event.attendees }          # short for compute: { sum: event.attendees }
 ```
 
-- **`compute`** — a format (`string`, `url`: `{...}` placeholders; for urls the
-  format must start with `http(s)://` and values are URL-encoded) or a formula
-  (`number`: a field or number, or two joined by `+ - * /`; division is
-  decimal; `decimals` rounds).
-- **`lookup: <link>.<field>`** — the link is `parent`, the parent table's name or
-  a relation field; the field takes the type of its target (badges, links…).
-- **`count: <table>`** — rows linked to this one, through `parent` or a relation
-  (`count: event.year` when several relations are possible).
-- **`sum: <table>.<field>`** — like `count`, summing a number field (`0` when
-  there are none; `sum: event.year.attendees` to name the relation).
-- Empty inputs (or `x / 0`) give an empty result.
-- Computed fields can use each other (a lookup of a lookup gives the
-  grandparent, a formula can use a lookup…). Cycles are refused at startup with
-  their path, and a chain holds at most **5** computed fields.
+- A text `compute` is a template (`{...}` like `format`; in a `type: url`, the
+  values are URL-encoded); with `type: number`, a one-operator formula
+  (`"attendees / days"`) is accepted too.
+- A computed field takes the type of its expression: a lookup of an enum shows
+  badges, of a URL a link; `decimals` rounds a number.
+- Computed fields can use each other. Cycles are refused at startup with their
+  path, and a chain holds at most **5** computed fields.
+
+### Labels
+
+`display` is the label of a row: a template or any expression.
+
+```yaml
+event:
+  display: "{title} | {parent.display} | {year}"           # "Salon | Halle (Lyon) | 2026"
+member:
+  display: { if: [{ empty: $nick }, $name, { format: "{name} ({nick})" }] }
+```
+
+A link in a template shows the linked row's label (`{year}`, like
+`{year.display}`). Labels can chain (a recursive `"{name} < {parent.display}"`
+walks up the lineage, with a bounded depth). Without `display`, the label is the
+first field (or the linked row's label when that field is a relation).
 
 ### Views
 
@@ -229,15 +274,26 @@ active:
   table: event
   columns: [display, status, parent, year]   # list: also `display` and `parent` keywords
   filter:
-    status: { not: cancelled }               # value, [values], null, or { not: ... }
+    status: { not: cancelled }               # value, [values], null, { not: ... }, { lt: ... }
     count(event): 0                          # number of linked rows
   sort: starts_at
   desc: true
   group: year                                # tabs, or a drop-down beyond 7 values
 ```
 
-- `filter` conditions are combined with AND; relation values are ids;
-  `{ not: x }` keeps empty values too.
+- `filter` is a condition: either the shorthand above (`field: value`, all must
+  hold; relation values are ids; `{ not: x }` keeps empty values too;
+  comparisons `lt` `le` `gt` `ge` `eq` `ne`), or an expression:
+
+  ```yaml
+  mine:    { type: board, table: issue, column: status, filter: { eq: [$assignee, $me] } }
+  overdue: { type: list, table: issue, filter: { due: { lt: $today }, status: { not: done } } }
+  triage:  { type: list, table: issue, filter: { or: [{ empty: $assignee }, { empty: $priority }] } }
+  late:    { type: list, table: issue, filter: $late }
+  ```
+
+  A single key that is a keyword is read as an expression: to filter on a field
+  named like a keyword (`count`), write `{ eq: [$count, 3] }`.
 - `group` adds an "All" tab plus one per value, with counts (enum order and
   badges, numbers in order, "None" last). The selected group is in the URL.
 - In a `list`, `columns` lists fields; the row label and the parent come first
@@ -350,14 +406,15 @@ Every app is available as JSON under `/api/`:
 |---|---|
 | `GET /api` | apps the caller may use, with its access (`read` / `write`) |
 | `GET /api/<app>` | schema: tables, parents, fields (type, label, required, computed, enum values, relation target) |
-| `GET /api/<app>/<table>` | rows: `?limit=` (default 100, max 1000), `offset`, `sort`, `desc=true`, `parent=<id>`, `<field>=<value>` (empty = no value); answers `{total, limit, offset, rows}` |
+| `GET /api/<app>/<table>` | rows: `?limit=` (default 100, max 1000), `offset`, `sort`, `desc=true`, `parent=<id>`, `<field>=<value>` (checked like a view filter; empty = no value; conditions as `true` / `false`); answers `{total, limit, offset, rows}` |
 | `GET /api/<app>/<table>/<id>` | one row |
 | `POST /api/<app>/<table>` | create (201): `{"parent_id": 1, "fields": {"title": "…", "year": 2}}` |
 | `PATCH /api/<app>/<table>/<id>` | change the given fields (and `parent_id`), keep the others |
 | `DELETE /api/<app>/<table>/<id>` | delete with its children; answers `{deleted: {table: n}, unlinked: [...]}` |
 
 A row is `{"id", "parent_id" (tables with a parent), "label", "fields": {...}}`;
-computed fields are included and cannot be set; relations are ids. Writes
+computed fields are included and cannot be set; relations are ids;
+conditions (`bool`) are `true` / `false`; `$me` is the token's user. Writes
 are validated like forms. Errors are `{"error": "…"}` with 400 (invalid),
 401 (no or bad token), 403 (no access, read-only), 404.
 
@@ -412,8 +469,9 @@ cargo run -- --help
 
 | | |
 |---|---|
-| `src/config.rs` | YAML model; loading in steps: structure, then lookups / counts / sums, then validation; path and link resolution |
-| `src/db.rs` | schema sync, SQL generation (computed fields and labels, one table alias per nesting level), reads, writes, cascading deletes |
+| `src/config.rs` | YAML model; loading in steps: structure, expressions (parsed, then type-checked), validation; paths and links |
+| `src/expr.rs` | expressions: parsing from YAML, type checking, translation to SQL (one table alias per nesting level) |
+| `src/db.rs` | schema sync, reads (with labels and computed fields from `expr.rs`), writes, cascading deletes |
 | `src/auth.rs`, `src/seed.rs` | password hashes and sessions; initial data |
 | `src/web/mod.rs` | state, routes, access and origin checks, errors, layout |
 | `src/web/views.rs` | pages: home, overview, list / columns / split / tree views, record pages |

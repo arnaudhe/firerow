@@ -6,6 +6,7 @@
 pub mod auth;
 pub mod config;
 pub mod db;
+pub mod expr;
 pub mod seed;
 pub mod web;
 

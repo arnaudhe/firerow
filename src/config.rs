@@ -7,6 +7,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use indexmap::IndexMap;
 use serde::Deserialize;
 
+use crate::expr::Expr;
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -60,6 +62,12 @@ pub struct App {
     /// Users allowed to use this app (all logged-in users when omitted):
     /// `[alice, bob]` (read and write) or `{ alice: write, bob: read }`.
     pub users: Option<AppUsers>,
+    /// The row of the logged-in user, for `$me`: `<table>.<field>`, the
+    /// row of `table` whose `field` holds the user name.
+    pub me: Option<String>,
+    /// `me`, resolved: (table, field).
+    #[serde(skip)]
+    pub me_link: Option<(String, String)>,
     pub tables: IndexMap<String, Table>,
     #[serde(default)]
     pub views: IndexMap<String, View>,
@@ -109,9 +117,12 @@ pub struct Table {
     /// Name of the rows of this table under a parent row (e.g. "Children").
     #[serde(skip)]
     pub children_label: Option<String>,
-    /// Template used to display a row, e.g. "{first_name} {last_name}".
-    /// Defaults to the first field.
-    pub display: Option<String>,
+    /// Label of a row: a template ("{first_name} {last_name}") or an
+    /// expression. Defaults to the first field.
+    pub display: Option<serde_yaml::Value>,
+    /// `display`, parsed and checked (filled at load).
+    #[serde(skip)]
+    pub label_expr: Expr,
     #[serde(deserialize_with = "deserialize_fields")]
     pub fields: IndexMap<String, Field>,
 }
@@ -149,7 +160,7 @@ fn deserialize_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<IndexMap
         .map(|(name, v)| {
             let field = match v {
                 serde_yaml::Value::String(_) => {
-                    FieldType::deserialize(v).map(|kind| Field { kind, ..Field::default() })
+                    FieldType::deserialize(v).map(|kind| Field { declared: Some(kind), kind, ..Field::default() })
                 }
                 v => Field::deserialize(v),
             };
@@ -161,8 +172,12 @@ fn deserialize_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<IndexMap
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Field {
-    /// Defaults to `string` (a `lookup` takes the type of its target, a `count` is a number).
-    #[serde(rename = "type", default)]
+    /// The `type` written in the config.
+    #[serde(rename = "type")]
+    pub declared: Option<FieldType>,
+    /// The field's type: `declared` (default `string`), or the type of a
+    /// computed field's expression (filled at load).
+    #[serde(skip)]
     pub kind: FieldType,
     pub label: Option<String>,
     #[serde(default)]
@@ -174,132 +189,26 @@ pub struct Field {
     pub reverse: Option<String>,
     /// Allowed values of an `enum` field.
     pub values: Option<Vec<EnumValue>>,
-    /// Computed field: a format string (`string`, `url`: "{first} {last}")
-    /// or a formula (`number`: "price * quantity").
-    pub compute: Option<String>,
+    /// Computed field: an expression (`{ div: [$a, $b] }`), a template
+    /// ("{first} {last}") or a one-operator formula (`type: number`, "a * b").
+    pub compute: Option<serde_yaml::Value>,
     /// Decimals of a computed number.
     pub decimals: Option<u32>,
-    /// Lookup: `<link>.<field>`, the field of the row linked through `parent`
-    /// or a relation field.
+    /// Lookup: `<link>.<field>`, short for `compute: $<link>.<field>`.
     pub lookup: Option<String>,
-    /// Count: number of rows linked to this one (`event`, `event.year`).
+    /// Count: short for `compute: { count: <table> }`.
     pub count: Option<String>,
-    /// Sum of a number field over the rows linked to this one
-    /// (`event.attendees`, `event.year.attendees`).
+    /// Sum: short for `compute: { sum: <table>.<field> }`.
     pub sum: Option<String>,
-    /// `lookup` / `count` resolved against the schema (filled at load).
+    /// The expression of a computed field, parsed and checked (filled at load).
     #[serde(skip)]
-    pub derived: Option<Derived>,
-}
-
-/// A resolved `lookup` or `count`.
-#[derive(Debug, Clone)]
-pub enum Derived {
-    /// `field` of the `table` row whose id is in our column `link`.
-    Lookup { link: String, table: String, field: String },
-    /// Number of rows of `table` whose column `link` holds our id.
-    Count { table: String, link: String },
-    /// Sum of `field` over those rows (0 when there are none).
-    Sum { table: String, link: String, field: String },
-}
-
-/// A parsed `compute` expression.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Computed {
-    /// Literal text and `{field}` placeholders.
-    Format(Vec<Part>),
-    /// `a`, or `a op b` with op in + - * /.
-    Formula(Operand, Option<(char, Operand)>),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Part {
-    Text(String),
-    Field(String),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Operand {
-    Field(String),
-    Number(String),
-}
-
-impl Computed {
-    pub fn parse(kind: FieldType, expr: &str) -> Result<Self> {
-        match kind {
-            FieldType::String | FieldType::Url => {
-                let mut parts = vec![];
-                let mut rest = expr;
-                while let Some(start) = rest.find('{') {
-                    if start > 0 {
-                        parts.push(Part::Text(rest[..start].to_string()));
-                    }
-                    let Some(end) = rest[start..].find('}') else { bail!("unclosed '{{' in \"{expr}\"") };
-                    parts.push(Part::Field(rest[start + 1..start + end].trim().to_string()));
-                    rest = &rest[start + end + 1..];
-                }
-                if !rest.is_empty() {
-                    parts.push(Part::Text(rest.to_string()));
-                }
-                if !parts.iter().any(|p| matches!(p, Part::Field(_))) {
-                    bail!("\"{expr}\" uses no field: write {{field}}");
-                }
-                Ok(Computed::Format(parts))
-            }
-            FieldType::Number => {
-                let operand = |s: &str| -> Result<Operand> {
-                    let s = s.trim();
-                    if s.parse::<f64>().is_ok() {
-                        Ok(Operand::Number(s.to_string()))
-                    } else if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                        Ok(Operand::Field(s.to_string()))
-                    } else {
-                        bail!("invalid operand '{s}' in \"{expr}\"")
-                    }
-                };
-                // The operator is the first + - * / after the first character
-                // (so that "-1 * x" keeps its sign).
-                match expr.trim().char_indices().skip(1).find(|(_, c)| "+-*/".contains(*c)) {
-                    None => Ok(Computed::Formula(operand(expr)?, None)),
-                    Some((i, op)) => {
-                        let e = expr.trim();
-                        Ok(Computed::Formula(operand(&e[..i])?, Some((op, operand(&e[i + 1..])?))))
-                    }
-                }
-            }
-            _ => bail!("only string, url and number fields can be computed"),
-        }
-    }
-
-    /// Fields the expression reads.
-    pub fn fields(&self) -> Vec<&str> {
-        match self {
-            Computed::Format(parts) => parts
-                .iter()
-                .filter_map(|p| match p {
-                    Part::Field(f) => Some(f.as_str()),
-                    _ => None,
-                })
-                .collect(),
-            Computed::Formula(a, b) => std::iter::once(a)
-                .chain(b.iter().map(|(_, o)| o))
-                .filter_map(|o| match o {
-                    Operand::Field(f) => Some(f.as_str()),
-                    _ => None,
-                })
-                .collect(),
-        }
-    }
+    pub expr: Option<Expr>,
 }
 
 impl Field {
     /// The field's label, or its name.
     pub fn label_or<'a>(&'a self, name: &'a str) -> &'a str {
         self.label.as_deref().unwrap_or(name)
-    }
-
-    pub fn computed(&self) -> Option<Computed> {
-        self.compute.as_deref().and_then(|c| Computed::parse(self.kind, c).ok())
     }
 
     /// Computed, lookup or count: not stored, not in forms.
@@ -309,7 +218,7 @@ impl Field {
 }
 
 /// An enum value: `draft` or `{ value: draft, label: Draft, color: gray }`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(untagged)]
 pub enum EnumValue {
     Short(String),
@@ -373,6 +282,8 @@ pub enum FieldType {
     Enum,
     /// Web address (http or https), shown as a clickable link.
     Url,
+    /// True or false (computed fields only, for now).
+    Bool,
 }
 
 /// One step of a `columns` / `tree` path, resolved against the schema.
@@ -449,10 +360,12 @@ pub enum ViewKind {
 /// how they are grouped.
 #[derive(Debug, Default, Deserialize)]
 pub struct RowOptions {
-    /// Field → accepted value(s): `status: confirmed`, `year: [1, 2]`,
-    /// `category: null`, `status: { not: cancelled }`.
-    #[serde(default)]
-    pub filter: IndexMap<String, FilterDef>,
+    /// A condition, or field → accepted value(s): `status: confirmed`,
+    /// `year: [1, 2]`, `category: null`, `status: { not: cancelled }`.
+    pub filter: Option<serde_yaml::Value>,
+    /// `filter`, parsed and checked (filled at load).
+    #[serde(skip)]
+    pub expr: Option<Expr>,
     pub sort: Option<String>,
     #[serde(default)]
     pub desc: bool,
@@ -460,84 +373,14 @@ pub struct RowOptions {
     pub group: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-pub enum FilterDef {
-    Not { not: FilterValues },
-    Is(FilterValues),
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-pub enum FilterValues {
-    Many(Vec<serde_yaml::Value>),
-    One(serde_yaml::Value),
-}
-
-/// A filter condition, resolved: `None` stands for NULL.
-#[derive(Debug, Clone)]
-pub struct Condition {
-    /// Field name, or `count(<table>)` for a number of linked rows.
-    pub field: String,
-    /// For `count(...)`: the linked table and its link column.
-    pub count: Option<(String, String)>,
-    pub values: Vec<Option<String>>,
-    pub negate: bool,
-}
-
 impl RowOptions {
-    /// Filter conditions on rows of `table` of `app`.
-    pub fn conditions(&self, app: &App, table: &str) -> Result<Vec<Condition>> {
-        self.filter
-            .iter()
-            .map(|(field, def)| {
-                // `count(event)` / `count(event.year)`: rows linked like a path step.
-                let count = match field.strip_prefix("count(").and_then(|r| r.strip_suffix(')')) {
-                    Some(inner) => {
-                        let steps = app
-                            .resolve_path(&[table.to_string(), inner.trim().to_string()])
-                            .with_context(|| format!("filter '{field}'"))?;
-                        let step = &steps[1];
-                        Some((step.table.clone(), step.link.clone().unwrap_or_default()))
-                    }
-                    None => None,
-                };
-                let (values, negate) = match def {
-                    FilterDef::Not { not } => (not, true),
-                    FilterDef::Is(v) => (v, false),
-                };
-                let list: Vec<&serde_yaml::Value> = match values {
-                    FilterValues::Many(v) => v.iter().collect(),
-                    FilterValues::One(v) => vec![v],
-                };
-                let values = list
-                    .into_iter()
-                    .map(|v| match v {
-                        serde_yaml::Value::Null => Ok(None),
-                        serde_yaml::Value::Bool(b) => Ok(Some(b.to_string())),
-                        serde_yaml::Value::Number(n) => Ok(Some(n.to_string())),
-                        serde_yaml::Value::String(s) => Ok(Some(s.clone())),
-                        _ => bail!("filter on '{field}': values must be scalars"),
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                if count.is_some() && values.iter().any(|v| v.as_deref().and_then(|v| v.parse::<i64>().ok()).is_none())
-                {
-                    bail!("filter on '{field}': counts must be whole numbers");
-                }
-                Ok(Condition { field: field.clone(), count, values, negate })
-            })
-            .collect()
-    }
-
     pub fn sort(&self) -> Option<(&str, bool)> {
         self.sort.as_deref().map(|s| (s, self.desc))
     }
 
     fn validate(&self, app: &App, table: &str) -> Result<()> {
         let t = &app.tables[table];
-        self.conditions(app, table)?;
-        let fields = self.filter.keys().filter(|k| !k.starts_with("count("));
-        for f in fields.chain(self.sort.iter()).chain(self.group.iter()) {
+        for f in self.sort.iter().chain(self.group.iter()) {
             if !t.fields.contains_key(f) && f != "id" {
                 bail!("unknown field '{f}' in table '{table}'");
             }
@@ -600,8 +443,19 @@ fn check_theme(t: &Option<String>) -> Result<()> {
 /// Maximum chain of computed fields (compute, lookup, count, sum) using each other.
 pub const MAX_DEPTH: usize = 5;
 
-/// Column names used internally (and form fields used by the web UI).
-pub const RESERVED: &[&str] = &["id", "parent_id", "_parent", "_return"];
+/// Names a field cannot have, and why: columns used internally, form
+/// fields of the web UI, and names `$` reads in expressions.
+pub const RESERVED: &[(&str, &str)] = &[
+    ("id", "every row has an id ($id)"),
+    ("parent_id", "the link to the parent row is stored there"),
+    ("_parent", "used by the forms"),
+    ("_return", "used by the forms"),
+    ("parent", "$parent is the parent row"),
+    ("display", "$display is the label of the row"),
+    ("today", "$today is the current date in expressions"),
+    ("now", "$now is the current date and time in expressions"),
+    ("me", "$me is the row of the logged-in user in expressions"),
+];
 
 fn check_ident(kind: &str, s: &str) -> Result<()> {
     let mut chars = s.chars();
@@ -670,9 +524,13 @@ impl Config {
             app.base = format!("/a/{name}");
             for t in app.tables.values_mut() {
                 t.resolve_parent();
+                for f in t.fields.values_mut() {
+                    f.kind = f.declared.unwrap_or_default();
+                }
             }
             app.check_structure().with_context(|| format!("app '{name}'"))?;
-            app.resolve_derived().with_context(|| format!("app '{name}'"))?;
+            app.parse_exprs().with_context(|| format!("app '{name}'"))?;
+            app.check_exprs().with_context(|| format!("app '{name}'"))?;
             app.validate().with_context(|| format!("app '{name}'"))?;
             for u in app.users.iter().flat_map(AppUsers::names) {
                 if !cfg.users.contains_key(u) {
@@ -722,175 +580,138 @@ impl Config {
 }
 
 impl App {
-    /// Resolves `lookup` and `count` fields; a lookup takes the type (and enum
-    /// values) of its target field.
-    fn resolve_derived(&mut self) -> Result<()> {
-        let mut resolved = vec![];
-        for (tname, t) in &self.tables {
-            for (fname, f) in &t.fields {
+    /// Parses the expressions of computed fields (and their shorthands
+    /// `lookup`, `count`, `sum`), labels, view filters and `me`.
+    fn parse_exprs(&mut self) -> Result<()> {
+        use crate::expr::{self, AggOp, Aggregate};
+        for (tname, t) in self.tables.iter_mut() {
+            for (fname, f) in t.fields.iter_mut() {
                 let ctx = || format!("table '{tname}': field '{fname}'");
-                let kinds = [f.lookup.is_some(), f.count.is_some(), f.sum.is_some()].iter().filter(|x| **x).count();
-                if kinds == 0 {
-                    continue;
+                let sources = [f.compute.is_some(), f.lookup.is_some(), f.count.is_some(), f.sum.is_some()];
+                match sources.iter().filter(|x| **x).count() {
+                    0 => continue,
+                    1 => {}
+                    _ => bail!("{}: use only one of 'compute', 'lookup', 'count' and 'sum'", ctx()),
                 }
-                if kinds > 1 {
-                    bail!("{}: use only one of 'lookup', 'count' and 'sum'", ctx());
+                if f.required || f.table.is_some() || f.values.is_some() || f.reverse.is_some() {
+                    bail!("{}: a computed field cannot be required, a relation or an enum with 'values'", ctx());
                 }
-                if f.compute.is_some() || f.required || f.table.is_some() || f.values.is_some() {
-                    bail!("{}: a lookup, count or sum cannot also be computed, required, a relation or an enum", ctx());
-                }
-                let derived = match (&f.lookup, &f.count, &f.sum) {
-                    (Some(l), _, _) => {
-                        let (link, field) =
-                            l.split_once('.').ok_or_else(|| anyhow!("{}: write 'lookup: <link>.<field>'", ctx()))?;
-                        let (link_col, target) = self.resolve_link(tname, link, field).with_context(ctx)?;
-                        let tf = self
-                            .tables
-                            .get(&target)
-                            .and_then(|tt| tt.fields.get(field))
-                            .ok_or_else(|| anyhow!("{}: unknown field '{field}' in table '{target}'", ctx()))?;
-                        if tf.table.is_some() {
-                            bail!("{}: '{target}.{field}' is a relation and cannot be looked up", ctx());
-                        }
-                        (Derived::Lookup { link: link_col, table: target, field: field.to_string() }, true)
-                    }
-                    (_, Some(c), _) => {
-                        let steps = self.resolve_path(&[tname.clone(), c.trim().to_string()]).with_context(ctx)?;
-                        let step = &steps[1];
-                        (
-                            Derived::Count { table: step.table.clone(), link: step.link.clone().unwrap_or_default() },
-                            false,
-                        )
-                    }
-                    (_, _, Some(s)) => {
-                        // `<table>[.<link>].<field>`: the last part is the summed field.
-                        let (step, field) = s
-                            .trim()
-                            .rsplit_once('.')
-                            .ok_or_else(|| anyhow!("{}: write 'sum: <table>.<field>'", ctx()))?;
-                        let steps = self.resolve_path(&[tname.clone(), step.to_string()]).with_context(ctx)?;
-                        let step = &steps[1];
-                        if !self.tables[&step.table].fields.contains_key(field) {
-                            bail!("{}: unknown field '{field}' in table '{}'", ctx(), step.table);
-                        }
-                        let link = step.link.clone().unwrap_or_default();
-                        (Derived::Sum { table: step.table.clone(), link, field: field.to_string() }, false)
-                    }
-                    (None, None, None) => unreachable!(),
+                let agg = |op, of: &str, value| {
+                    Expr::Agg(Box::new(Aggregate { op, of: of.trim().into(), value, filter: None }))
                 };
-                resolved.push((tname.clone(), fname.clone(), derived));
+                let e = match (&f.compute, &f.lookup, &f.count, &f.sum) {
+                    // Text: a template, or a formula for numbers (`$x` is a reference).
+                    (Some(serde_yaml::Value::String(c)), ..) if !c.starts_with('$') => match f.declared {
+                        Some(FieldType::Number) => expr::parse_formula(c),
+                        _ => expr::parse_template(c),
+                    },
+                    (Some(c), ..) => expr::parse(c),
+                    (_, Some(l), ..) => match l.trim().split_once('.') {
+                        Some(_) => Ok(Expr::Ref(l.trim().to_string())),
+                        None => Err(anyhow!("write 'lookup: <link>.<field>'")),
+                    },
+                    (_, _, Some(c), _) => Ok(agg(AggOp::Count, c, None)),
+                    (_, _, _, Some(s)) => match s.trim().rsplit_once('.') {
+                        Some((of, field)) => Ok(agg(AggOp::Sum, of, Some(Expr::Ref(field.to_string())))),
+                        None => Err(anyhow!("write 'sum: <table>.<field>'")),
+                    },
+                    _ => unreachable!(),
+                };
+                f.expr = Some(e.with_context(ctx)?);
+            }
+            t.label_expr = match &t.display {
+                Some(serde_yaml::Value::String(d)) if !d.starts_with('$') => expr::parse_template(d),
+                Some(d) => expr::parse(d),
+                // The first field (a relation shows the linked row's label).
+                None => {
+                    Ok(Expr::Format(t.fields.keys().next().map(|k| expr::Part::Ref(k.clone())).into_iter().collect()))
+                }
+            }
+            .with_context(|| format!("table '{tname}': display"))?;
+        }
+        if let Some(me) = &self.me {
+            let (t, f) = me.split_once('.').ok_or_else(|| anyhow!("me: write '<table>.<field>'"))?;
+            let ok = self
+                .tables
+                .get(t)
+                .and_then(|tt| tt.fields.get(f))
+                .is_some_and(|d| d.kind == FieldType::String && !d.is_computed());
+            if !ok {
+                bail!("me: '{me}' must be a stored text field (the user name of each row)");
+            }
+            self.me_link = Some((t.to_string(), f.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Type-checks every expression, then sets the type of computed fields
+    /// (and the values of computed enums).
+    fn check_exprs(&mut self) -> Result<()> {
+        use crate::expr::{Checker, Type};
+        let mut fields = vec![];
+        let mut labels = vec![];
+        let mut filters = vec![];
+        {
+            let mut checker = Checker::new(self);
+            for (tname, t) in &self.tables {
+                for (fname, f) in &t.fields {
+                    if f.is_computed() {
+                        let r = checker
+                            .computed(tname, fname)
+                            .with_context(|| format!("table '{tname}': field '{fname}'"))?;
+                        fields.push((tname.clone(), fname.clone(), r));
+                    }
+                }
+                let mut label = t.label_expr.clone();
+                let uses_itself = matches!(&label, Expr::Format(p) if p.contains(&crate::expr::Part::Ref("display".into())))
+                    || label == Expr::Ref("display".into());
+                if uses_itself {
+                    bail!("table '{tname}': display cannot use itself ($display)");
+                }
+                checker.check(&mut label, tname).with_context(|| format!("table '{tname}': display"))?;
+                labels.push((tname.clone(), label));
+            }
+            for (vname, view) in &self.views {
+                let (table, rows) = match &view.kind {
+                    ViewKind::List { table, rows, .. }
+                    | ViewKind::Split { table, rows, .. }
+                    | ViewKind::Board { table, rows, .. } => (table, rows),
+                    _ => continue,
+                };
+                if !self.tables.contains_key(table) {
+                    bail!("view '{vname}': unknown table '{table}'");
+                }
+                if let Some(f) = &rows.filter {
+                    let e =
+                        crate::expr::view_filter(self, table, f).with_context(|| format!("view '{vname}': filter"))?;
+                    filters.push((vname.clone(), e));
+                }
             }
         }
-        let mut lookups = vec![];
-        for (tname, fname, (derived, is_lookup)) in resolved {
-            if let Some(f) = self.tables.get_mut(&tname).unwrap().fields.get_mut(&fname) {
-                if is_lookup {
-                    lookups.push((tname.clone(), fname.clone()));
-                } else {
-                    f.kind = FieldType::Number;
-                }
-                f.derived = Some(derived);
+        for (t, f, (ty, e)) in fields {
+            let field = &mut self.tables[&t].fields[&f];
+            field.kind = ty.field_type();
+            if let Type::Enum(values) = ty {
+                field.values = Some(values);
             }
+            field.expr = Some(e);
         }
-        // A lookup takes the type (and enum values) of its target, which may be
-        // another lookup: resolve them in dependency order. Cycles stay
-        // unresolved here and are reported by `check_dependencies`.
-        let mut done: std::collections::HashSet<(String, String)> = Default::default();
-        let mut pending = lookups;
-        loop {
-            let before = pending.len();
-            let mut still = vec![];
-            for (tname, fname) in std::mem::take(&mut pending) {
-                let Some(Derived::Lookup { table: tt, field: tf, .. }) = &self.tables[&tname].fields[&fname].derived
-                else {
-                    continue;
-                };
-                let target = &self.tables[tt].fields[tf];
-                if target.lookup.is_some() && !done.contains(&(tt.clone(), tf.clone())) {
-                    still.push((tname, fname));
-                    continue;
+        for (t, e) in labels {
+            self.tables[&t].label_expr = e;
+        }
+        for (v, e) in filters {
+            match &mut self.views[&v].kind {
+                ViewKind::List { rows, .. } | ViewKind::Split { rows, .. } | ViewKind::Board { rows, .. } => {
+                    rows.expr = Some(e)
                 }
-                let (kind, values) = (target.kind, target.values.clone());
-                let f = &mut self.tables[&tname].fields[&fname];
-                f.kind = kind;
-                f.values = values;
-                done.insert((tname, fname));
-            }
-            let progress = still.len() < before;
-            pending = still;
-            if pending.is_empty() || !progress {
-                break;
+                _ => {}
             }
         }
         Ok(())
     }
 
-    /// Computed fields (compute, lookup, count, sum) may use each other, but
-    /// without cycles and through at most `MAX_DEPTH` computed fields: each
-    /// level is an inlined expression or a nested subquery.
-    fn check_dependencies(&self) -> Result<()> {
-        fn visit(app: &App, node: (&str, &str), path: &mut Vec<String>) -> Result<()> {
-            let (table, field) = node;
-            let name = format!("{table}.{field}");
-            if let Some(i) = path.iter().position(|p| *p == name) {
-                bail!("computed fields form a cycle: {} → {name}", path[i..].join(" → "));
-            }
-            path.push(name);
-            if path.len() > MAX_DEPTH {
-                bail!(
-                    "computed fields are nested too deeply ({} levels, at most {MAX_DEPTH}): {}",
-                    path.len(),
-                    path.join(" → ")
-                );
-            }
-            for (t, f) in app.dependencies(table, field) {
-                if app.tables[t].fields.get(f).is_some_and(|d| d.is_computed()) {
-                    visit(app, (t, f), path)?;
-                }
-            }
-            path.pop();
-            Ok(())
-        }
-        for (tname, t) in &self.tables {
-            for (fname, def) in &t.fields {
-                if def.is_computed() {
-                    visit(self, (tname, fname), &mut vec![])?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Fields a computed field reads: `(table, field)`.
-    pub fn dependencies<'a>(&'a self, table: &'a str, field: &str) -> Vec<(&'a str, &'a str)> {
-        let Some(f) = self.tables[table].fields.get(field) else { return vec![] };
-        match &f.derived {
-            Some(Derived::Lookup { table: t, field: tf, .. }) | Some(Derived::Sum { table: t, field: tf, .. }) => {
-                vec![(t.as_str(), tf.as_str())]
-            }
-            Some(Derived::Count { .. }) => vec![],
-            None => match f.compute.as_deref().and_then(|c| Computed::parse(f.kind, c).ok()) {
-                Some(c) => c
-                    .fields()
-                    .into_iter()
-                    .filter_map(|u| match u.split_once('.') {
-                        None => self.tables[table].fields.get_key_value(u).map(|(k, _)| (table, k.as_str())),
-                        Some((link, field)) => {
-                            let (_, target) = self.resolve_link(table, link, field).ok()?;
-                            let (t, _) = self.tables.get_key_value(&target)?;
-                            let (k, _) = self.tables[t].fields.get_key_value(field)?;
-                            Some((t.as_str(), k.as_str()))
-                        }
-                    })
-                    .collect(),
-                None => vec![],
-            },
-        }
-    }
-
-    /// A link of `table`, as written in `lookup: <link>.<field>` or a
-    /// `{<link>.<field>}` placeholder: `parent`, the parent table's name
-    /// (unless a field has that name), or a relation field.
+    /// A link of `table`, as written in a reference: `parent`, the parent
+    /// table's name (unless a field has that name), or a relation field.
     /// Returns (link column, target table).
     pub fn resolve_link(&self, table: &str, link: &str, field: &str) -> Result<(String, String)> {
         let t = &self.tables[table];
@@ -909,23 +730,15 @@ impl App {
         }
     }
 
-    /// Checks a `{...}` placeholder of a display template or computed format
-    /// of `table`: `id`, a field, or `<link>.<field>` where the field may also
-    /// be `display` (the linked row's label) or `id`.
-    pub fn check_placeholder(&self, table: &str, p: &str) -> Result<()> {
-        match p.split_once('.') {
-            None if p == "id" || self.tables[table].fields.contains_key(p) => Ok(()),
-            None => {
-                bail!("unknown field '{p}' in {{{p}}} (fields, 'id', or '<link>.<field>' such as 'parent.display')")
-            }
-            Some((link, field)) => {
-                let (_, target) = self.resolve_link(table, link, field)?;
-                if field == "id" || field == "display" || self.tables[&target].fields.contains_key(field) {
-                    Ok(())
-                } else {
-                    bail!("unknown field '{field}' in table '{target}' (in {{{p}}})")
-                }
-            }
+    /// The single field a row label is made of (`display: "{name}"`, or the
+    /// first field by default), if any: redundant next to the label.
+    pub fn label_field<'a>(&'a self, table: &str) -> Option<&'a str> {
+        match &self.tables[table].label_expr {
+            Expr::Format(parts) => match parts.as_slice() {
+                [crate::expr::Part::Ref(f)] => self.tables[table].fields.get_key_value(f).map(|(k, _)| k.as_str()),
+                _ => None,
+            },
+            _ => None,
         }
     }
 
@@ -962,8 +775,8 @@ impl App {
             for (field, f) in &table.fields {
                 let ctx = || format!("table '{name}': field '{field}'");
                 check_ident("field", field)?;
-                if RESERVED.contains(&field.as_str()) {
-                    bail!("{}: this name is reserved", ctx());
+                if let Some((_, why)) = RESERVED.iter().find(|(n, _)| n == field) {
+                    bail!("{}: this name is reserved ({why}); rename the field", ctx());
                 }
                 match (f.kind, &f.table) {
                     (FieldType::Relation, None) => bail!("{}: a relation needs a 'table'", ctx()),
@@ -984,19 +797,9 @@ impl App {
     fn validate(&self) -> Result<()> {
         for (name, table) in &self.tables {
             for (field, f) in &table.fields {
-                self.validate_field(name, f).with_context(|| format!("table '{name}': field '{field}'"))?;
-            }
-            if let Some(Computed::Format(parts)) =
-                table.display.as_deref().and_then(|d| Computed::parse(FieldType::String, d).ok())
-            {
-                for p in parts {
-                    if let Part::Field(f) = p {
-                        self.check_placeholder(name, &f).with_context(|| format!("table '{name}': display"))?;
-                    }
-                }
+                self.validate_field(f).with_context(|| format!("table '{name}': field '{field}'"))?;
             }
         }
-        self.check_dependencies()?;
         for (vname, view) in &self.views {
             check_ident("view", vname)?;
             self.validate_view(view).with_context(|| format!("view '{vname}'"))?;
@@ -1004,35 +807,12 @@ impl App {
         Ok(())
     }
 
-    fn validate_field(&self, table: &str, f: &Field) -> Result<()> {
-        let fields = &self.tables[table].fields;
-        if let Some(expr) = &f.compute {
-            let c = Computed::parse(f.kind, expr)?;
-            for used in c.fields() {
-                match (&c, fields.get(used)) {
-                    // Formats: fields, `id`, `<link>.<field>` (computed ones too: cycles are checked later).
-                    (Computed::Format(_), _) => self.check_placeholder(table, used)?,
-                    (_, None) if used == "id" => {}
-                    (_, Some(u)) if u.kind == FieldType::Number => {}
-                    _ => bail!("cannot use '{used}' (unknown, or not a number in a formula)"),
-                }
-            }
-            let starts_http = matches!(&c, Computed::Format(p)
-                if matches!(p.first(), Some(Part::Text(t)) if t.starts_with("http://") || t.starts_with("https://")));
-            if f.kind == FieldType::Url && !starts_http {
-                bail!("a computed url must start with http:// or https://");
-            }
-            if f.required || f.table.is_some() || f.values.is_some() {
-                bail!("a computed field cannot be required, a relation or an enum");
-            }
-        } else if f.decimals.is_some() && f.sum.is_none() {
-            bail!("'decimals' is only for computed numbers and sums");
+    fn validate_field(&self, f: &Field) -> Result<()> {
+        if f.decimals.is_some() && !(f.is_computed() && f.kind == FieldType::Number) {
+            bail!("'decimals' is only for computed numbers");
         }
-        if let Some(Derived::Sum { table, field, .. }) = &f.derived {
-            // Checked here, as the target may itself be a lookup whose type is now known.
-            if self.tables[table].fields[field].kind != FieldType::Number {
-                bail!("'{table}.{field}' is not a number");
-            }
+        if f.kind == FieldType::Bool && !f.is_computed() {
+            bail!("'bool' is only for computed fields (conditions), for now");
         }
         match (f.kind, &f.values) {
             (FieldType::Enum, None) => bail!("an enum needs 'values'"),
@@ -1050,8 +830,7 @@ impl App {
                     }
                 }
             }
-            // A lookup of an enum carries its values.
-            (_, Some(_)) if f.lookup.is_none() => bail!("'values' is only for enum fields"),
+            (_, Some(_)) => bail!("'values' is only for enum fields"),
             _ => {}
         }
         Ok(())
@@ -1251,9 +1030,31 @@ mod tests {
             (
                 "      t: { fields: { x: string, c: { type: number, compute: \"x * 2\" } } }",
                 "",
-                "not a number in a formula",
+                "in 'mul': expected a number, got text ($x)",
             ),
-            ("      t: { fields: { x: string, u: { type: url, compute: \"{x}\" } } }", "", "must start with http"),
+            ("      t: { fields: { x: string, c: { compute: { add: [$x, 1] } } } }", "", "takes numbers, or a date"),
+            ("      t: { fields: { today: date } }", "", "reserved ($today is the current date"),
+            ("      t: { fields: { x: string, c: { compute: { eq: [$x, $me] } } } }", "", "'$me' needs 'me:"),
+            ("      t: { fields: { r: { type: relation, table: t }, c: { compute: $r } } }", "", "cannot be a link"),
+            (
+                "      t: { fields: { n: number, c: { type: date, compute: { add: [$n, 1] } } } }",
+                "",
+                "declared as date",
+            ),
+            ("      t: { fields: { b: bool } }", "", "only for computed"),
+            ("      t: { fields: { d: date, c: { compute: { lt: [$d, 3] } } } }", "", "'3' is not a date"),
+            (BASE, "      v: { type: list, table: event, filter: $n }", "expected a condition"),
+            (BASE, "      v: { type: list, table: event, filter: { n: { lt: x } } }", "'x' is not a number"),
+            (
+                "      t: { fields: { count: number } }",
+                "      v: { type: list, table: t, filter: { count: 3 } }",
+                "read as the keyword",
+            ),
+            (
+                "      t: { fields: { s: { type: enum, values: [todo, done] } } }",
+                "      v: { type: board, table: t, column: s, filter: { s: dnoe } }",
+                "'dnoe' is not one of the values (todo, done)",
+            ),
             ("      t: { fields: { x: string, c: { compute: \"{nope}\" } } }", "", "unknown field 'nope'"),
             ("      t: { fields: { x: string, c: { lookup: parent.x } } }", "", "has no parent"),
             ("      t: { fields: { x: string, c: { count: x } } }", "", "unknown table 'x'"),

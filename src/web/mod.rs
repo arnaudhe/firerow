@@ -28,8 +28,12 @@ pub struct AppState {
 impl AppState {
     /// The database connection. A panic while it was held (a bug) does not
     /// make every later request fail: the connection itself is still usable.
-    fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    ///
+    /// Queries then run for `user` (`$me` in expressions); `None` for none.
+    fn db(&self, user: Option<&str>) -> anyhow::Result<std::sync::MutexGuard<'_, Connection>> {
+        let conn = self.conn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        db::set_user(&conn, user)?;
+        Ok(conn)
     }
 }
 

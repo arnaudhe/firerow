@@ -33,7 +33,7 @@ pub(super) async fn home(State(st): St, Extension(viewer): Extension<Viewer>) ->
 /// Overview of an app: what it holds, its views and its tables.
 pub(super) async fn app_home(State(st): St, Extension(viewer): Extension<Viewer>, Path(app): Path<String>) -> Page {
     let cfg = &Ctx::new(&st.cfg, app_or_404!(st, app), &viewer);
-    let conn = st.db();
+    let conn = st.db(viewer.0.as_deref())?;
     let counts: Vec<(&str, i64)> =
         cfg.tables.keys().map(|t| Ok((t.as_str(), db::count(&conn, cfg, t)?))).collect::<Result<_, AppError>>()?;
     let total: i64 = counts.iter().map(|(_, n)| n).sum();
@@ -137,7 +137,7 @@ pub(super) fn view_summary(cfg: &Ctx, k: &ViewKind) -> String {
     };
     let rows = |table: &str, o: &RowOptions| {
         let mut s = cfg.table_label(table).to_string();
-        if !o.filter.is_empty() {
+        if o.filter.is_some() {
             s += " · filtered";
         }
         if let Some(g) = &o.group {
@@ -178,7 +178,7 @@ pub(super) async fn view_page(
     let cfg = &Ctx::new(&st.cfg, app_or_404!(st, app), &viewer);
     let Some(view) = cfg.views.get(&name) else { return not_found("view") };
     let here = return_url(&uri);
-    let conn = st.db();
+    let conn = st.db(viewer.0.as_deref())?;
     let content = match &view.kind {
         ViewKind::List { table, columns, rows } => {
             list_view(cfg, &conn, Some(&name), table, columns.as_deref(), Some(rows), q.g.as_deref(), &here)?
@@ -212,7 +212,7 @@ pub(super) async fn table_page(
     if !cfg.tables.contains_key(&table) {
         return not_found("table");
     }
-    let conn = st.db();
+    let conn = st.db(viewer.0.as_deref())?;
     let content = list_view(cfg, &conn, None, &table, None, None, None, &return_url(&uri))?;
     let title = cfg.table_label(&table);
     let body = html! { h1 { (title) } (error_banner(&q)) (content) };
@@ -233,7 +233,7 @@ pub(super) fn list_view(
 ) -> Result<Markup, AppError> {
     let default = RowOptions::default();
     let opts = opts.unwrap_or(&default);
-    let rows = db::fetch_where(conn, cfg, table, Filter::All, &opts.conditions(cfg, table)?, opts.sort())?;
+    let rows = db::fetch_where(conn, cfg, table, Filter::All, opts.expr.as_ref(), opts.sort())?;
     let base = match view {
         Some(v) => format!("{}/v/{v}", cfg.base),
         None => format!("{}/t/{table}", cfg.base),
@@ -522,7 +522,7 @@ pub(super) fn split_view(
     let (group, sel) = (q.g.as_deref(), q.sel.as_deref());
     // A form error belongs to the modal when one is open.
     let error = q.error.as_deref().filter(|_| q.open.is_none());
-    let all = db::fetch_where(conn, cfg, table, Filter::All, &opts.conditions(cfg, table)?, opts.sort())?;
+    let all = db::fetch_where(conn, cfg, table, Filter::All, opts.expr.as_ref(), opts.sort())?;
     let base_url = format!("{}/v/{view}", cfg.base);
     let grouped = Grouped::new(cfg, conn, table, opts.group.as_deref(), &all, group)?;
     let bar = grouped.bar(&|g| view_url(&base_url, g, None));
@@ -641,7 +641,7 @@ pub(super) async fn record_page(
     if !cfg.tables.contains_key(&table) {
         return not_found("table");
     }
-    let conn = st.db();
+    let conn = st.db(viewer.0.as_deref())?;
     let Some(row) = db::get(&conn, cfg, &table, id)? else { return not_found("record") };
     let partial = q.partial.is_some();
     // In the modal, forms return to the page behind it, with the modal reopened.
@@ -679,7 +679,7 @@ pub(super) fn board_view(cfg: &Ctx, conn: &Connection, b: &Board, here: &str) ->
     use rusqlite::types::Value;
     let table = b.table;
     let t = &cfg.tables[table];
-    let rows = db::fetch_where(conn, cfg, table, Filter::All, &b.rows.conditions(cfg, table)?, b.rows.sort())?;
+    let rows = db::fetch_where(conn, cfg, table, Filter::All, b.rows.expr.as_ref(), b.rows.sort())?;
     let rels = db::relation_labels(conn, cfg, table)?;
     let (idx, _, field) = t.fields.get_full(b.column).ok_or_else(|| anyhow::anyhow!("unknown field"))?;
     let value_of = |r: &Row| match &r.values[idx] {

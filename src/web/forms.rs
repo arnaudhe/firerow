@@ -13,7 +13,7 @@ pub(super) fn fixed_value<'a>(fixed: &'a Fixed, col: &str) -> Option<Option<&'a 
 
 pub(super) fn input_type(kind: FieldType) -> &'static str {
     match kind {
-        FieldType::String | FieldType::Relation | FieldType::Enum => "text",
+        FieldType::String | FieldType::Relation | FieldType::Enum | FieldType::Bool => "text",
         FieldType::Url => "url",
         FieldType::Number => "number",
         FieldType::Date => "date",
@@ -362,7 +362,7 @@ pub(super) async fn create(
     let form: HashMap<String, String> = form.into_iter().collect();
     let back = form_back(&form, format!("{}/t/{table}", cfg.base));
     let Ok(parent_id) = form_id(&form, "_parent") else { return Ok(redirect_error(&back, "invalid parent")) };
-    let conn = st.db();
+    let conn = st.db(None)?;
     Ok(done(&back, db::insert(&conn, cfg, &table, parent_id, &form).map(|_| ())))
 }
 
@@ -397,7 +397,7 @@ pub(super) async fn update(
     let form: HashMap<String, String> = form.into_iter().collect();
     let back = form_back(&form, format!("{}/t/{table}/{id}", cfg.base));
     let Ok(parent_id) = form_id(&form, "_parent") else { return Ok(redirect_error(&back, "invalid parent")) };
-    let conn = st.db();
+    let conn = st.db(None)?;
     Ok(done(&back, db::update(&conn, cfg, &table, id, parent_id, &form)))
 }
 
@@ -412,7 +412,7 @@ pub(super) async fn delete(
     }
     let form: HashMap<String, String> = form.into_iter().collect();
     let back = form_back(&form, format!("{}/t/{table}", cfg.base));
-    let conn = st.db();
+    let conn = st.db(None)?;
     Ok(done(&back, db::delete(&conn, cfg, &table, id).map_err(|e| e.to_string())))
 }
 
@@ -432,7 +432,7 @@ pub(super) async fn link(
         return Ok(redirect_error(&back, "nothing to link"));
     };
     let col = form.get("_col").map(String::as_str).unwrap_or("");
-    let conn = st.db();
+    let conn = st.db(None)?;
     Ok(done(&back, db::set_link(&conn, cfg, &table, row, col, Some(to))))
 }
 
@@ -449,7 +449,10 @@ pub(super) async fn set(
     let form: HashMap<String, String> = form.into_iter().collect();
     let field = form.get("_field").map(String::as_str).unwrap_or("");
     let value = form.get("_value").map(String::as_str).unwrap_or("");
-    let res = db::set_field(&st.db(), cfg, &table, id, field, value);
+    let res = match st.db(None) {
+        Ok(conn) => db::set_field(&conn, cfg, &table, id, field, value),
+        Err(e) => Err(e.to_string()),
+    };
     match res {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
@@ -469,7 +472,7 @@ pub(super) async fn unlink(
     let form: HashMap<String, String> = form.into_iter().collect();
     let back = form_back(&form, format!("{}/t/{table}/{id}", cfg.base));
     let col = form.get("_col").map(String::as_str).unwrap_or("");
-    let conn = st.db();
+    let conn = st.db(None)?;
     Ok(done(&back, db::set_link(&conn, cfg, &table, id, col, None)))
 }
 

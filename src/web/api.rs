@@ -12,7 +12,8 @@ use axum::Json;
 use serde_json::{Map, Value as JsonValue, json};
 
 use super::*;
-use crate::config::{Access, Condition, Field};
+use crate::config::{Access, Field};
+use crate::expr::{Expr, Op};
 
 /// An API error: a status and a message, sent as `{"error": "..."}`.
 pub(super) struct ApiError(StatusCode, String);
@@ -71,7 +72,7 @@ fn target<'a>(
     app: &str,
     table: Option<&str>,
     write: bool,
-) -> Result<(&'a App, Access), ApiError> {
+) -> Result<(&'a App, Access, Option<String>), ApiError> {
     let user = api_user(st, headers)?;
     let cfg = st.cfg.apps.get(app).ok_or_else(|| ApiError::not_found("app"))?;
     let access = st
@@ -86,7 +87,7 @@ fn target<'a>(
     {
         return Err(ApiError::not_found("table"));
     }
-    Ok((cfg, access))
+    Ok((cfg, access, user))
 }
 
 fn access_name(a: Access) -> &'static str {
@@ -109,7 +110,7 @@ fn json_value(v: &rusqlite::types::Value) -> JsonValue {
 fn row_json(cfg: &App, table: &str, r: &Row) -> JsonValue {
     let t = &cfg.tables[table];
     let fields: Map<String, JsonValue> =
-        t.fields.keys().zip(&r.values).map(|(name, v)| (name.clone(), json_value(v))).collect();
+        t.fields.iter().zip(&r.values).map(|((name, f), v)| (name.clone(), field_value_json(f, v))).collect();
     let mut out = Map::new();
     out.insert("id".into(), json!(r.id));
     if t.parent.is_some() {
@@ -118,6 +119,14 @@ fn row_json(cfg: &App, table: &str, r: &Row) -> JsonValue {
     out.insert("label".into(), json!(r.display()));
     out.insert("fields".into(), JsonValue::Object(fields));
     JsonValue::Object(out)
+}
+
+/// A field value in JSON: conditions as `true` / `false`.
+fn field_value_json(f: &Field, v: &rusqlite::types::Value) -> JsonValue {
+    match (f.kind, v) {
+        (FieldType::Bool, rusqlite::types::Value::Integer(b)) => json!(*b != 0),
+        _ => json_value(v),
+    }
 }
 
 fn field_json(f: &Field) -> JsonValue {
@@ -149,7 +158,7 @@ pub(super) async fn api_apps(State(st): St, headers: axum::http::HeaderMap) -> A
 
 /// `GET /api/{app}`: the schema of an app.
 pub(super) async fn api_schema(State(st): St, headers: axum::http::HeaderMap, Path(app): Path<String>) -> ApiResult {
-    let (cfg, access) = target(&st, &headers, &app, None, false)?;
+    let (cfg, access, _) = target(&st, &headers, &app, None, false)?;
     let tables: Map<String, JsonValue> = cfg
         .tables
         .iter()
@@ -173,7 +182,7 @@ pub(super) async fn api_list(
     Path((app, table)): Path<(String, String)>,
     Query(q): Query<Vec<(String, String)>>,
 ) -> ApiResult {
-    let (cfg, _) = target(&st, &headers, &app, Some(&table), false)?;
+    let (cfg, _, user) = target(&st, &headers, &app, Some(&table), false)?;
     let t = &cfg.tables[&table];
     let param = |k: &str| q.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
     let number = |k: &str, default: i64| -> Result<i64, ApiError> {
@@ -194,26 +203,38 @@ pub(super) async fn api_list(
         Some(_) if t.parent.is_none() => return Err(ApiError::bad(format!("'{table}' has no parent"))),
         Some(v) => Some(v.parse().map_err(|_| ApiError::bad("'parent' must be an id"))?),
     };
+    // `field=value` (all must hold; an empty value matches empty fields).
     let mut conditions = vec![];
     for (k, v) in q.iter().filter(|(k, _)| !LIST_PARAMS.contains(&k.as_str())) {
         if !t.fields.contains_key(k) {
             return Err(ApiError::bad(format!("unknown field '{k}'")));
         }
-        let value = (!v.is_empty()).then(|| v.clone());
-        conditions.push(Condition { field: k.clone(), count: None, values: vec![value], negate: false });
+        let field = Expr::Ref(k.clone());
+        conditions.push(match v.is_empty() {
+            true => Expr::Call(Op::Empty, vec![field]),
+            false => Expr::Call(Op::Eq, vec![field, Expr::Text(v.clone())]),
+        });
+    }
+    let mut cond = match conditions.len() {
+        0 => None,
+        1 => conditions.pop(),
+        _ => Some(Expr::Call(Op::And, conditions)),
+    };
+    if let Some(c) = &mut cond {
+        crate::expr::check_filter(cfg, &table, c).map_err(|e| ApiError::bad(format!("{e:#}")))?;
     }
     let filter = match parent {
         Some(p) => Filter::Link("parent_id", Some(p)),
         None => Filter::All,
     };
-    let conn = st.db();
-    let total = db::count_where(&conn, cfg, &table, filter, &conditions)?;
+    let conn = st.db(user.as_deref())?;
+    let total = db::count_where(&conn, cfg, &table, filter, cond.as_ref())?;
     let filter = match parent {
         Some(p) => Filter::Link("parent_id", Some(p)),
         None => Filter::All,
     };
     let page = Some(db::Page { limit, offset });
-    let rows = db::fetch_page(&conn, cfg, &table, filter, &conditions, sort.map(|s| (s, desc)), page)?;
+    let rows = db::fetch_page(&conn, cfg, &table, filter, cond.as_ref(), sort.map(|s| (s, desc)), page)?;
     let rows: Vec<JsonValue> = rows.iter().map(|r| row_json(cfg, &table, r)).collect();
     Ok(Json(json!({ "total": total, "limit": limit, "offset": offset, "rows": rows })).into_response())
 }
@@ -224,8 +245,8 @@ pub(super) async fn api_get(
     headers: axum::http::HeaderMap,
     Path((app, table, id)): Path<(String, String, i64)>,
 ) -> ApiResult {
-    let (cfg, _) = target(&st, &headers, &app, Some(&table), false)?;
-    let row = db::get(&st.db(), cfg, &table, id)?.ok_or_else(|| ApiError::not_found("record"))?;
+    let (cfg, _, user) = target(&st, &headers, &app, Some(&table), false)?;
+    let row = db::get(&*st.db(user.as_deref())?, cfg, &table, id)?.ok_or_else(|| ApiError::not_found("record"))?;
     Ok(Json(row_json(cfg, &table, &row)).into_response())
 }
 
@@ -279,9 +300,9 @@ pub(super) async fn api_create(
     bytes: axum::body::Bytes,
 ) -> ApiResult {
     let body = write_body(&bytes)?;
-    let (cfg, _) = target(&st, &headers, &app, Some(&table), true)?;
+    let (cfg, _, user) = target(&st, &headers, &app, Some(&table), true)?;
     let form = form_fields(&cfg.tables[&table], &body.fields)?;
-    let conn = st.db();
+    let conn = st.db(user.as_deref())?;
     let id = db::insert(&conn, cfg, &table, body.parent_id.flatten(), &form).map_err(ApiError::bad)?;
     let row = db::get(&conn, cfg, &table, id)?.ok_or_else(|| ApiError::not_found("record"))?;
     Ok((StatusCode::CREATED, Json(row_json(cfg, &table, &row))).into_response())
@@ -296,9 +317,9 @@ pub(super) async fn api_update(
     bytes: axum::body::Bytes,
 ) -> ApiResult {
     let body = write_body(&bytes)?;
-    let (cfg, _) = target(&st, &headers, &app, Some(&table), true)?;
+    let (cfg, _, user) = target(&st, &headers, &app, Some(&table), true)?;
     let t = &cfg.tables[&table];
-    let conn = st.db();
+    let conn = st.db(user.as_deref())?;
     let current = db::get(&conn, cfg, &table, id)?.ok_or_else(|| ApiError::not_found("record"))?;
     let mut form: HashMap<String, String> = t
         .fields
@@ -321,8 +342,8 @@ pub(super) async fn api_delete(
     headers: axum::http::HeaderMap,
     Path((app, table, id)): Path<(String, String, i64)>,
 ) -> ApiResult {
-    let (cfg, _) = target(&st, &headers, &app, Some(&table), true)?;
-    let conn = st.db();
+    let (cfg, _, user) = target(&st, &headers, &app, Some(&table), true)?;
+    let conn = st.db(user.as_deref())?;
     if !db::exists(&conn, cfg, &table, id)? {
         return Err(ApiError::not_found("record"));
     }

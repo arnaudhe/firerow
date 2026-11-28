@@ -49,6 +49,18 @@ impl Demo {
         Demo { _dir: dir, router }
     }
 
+    /// An app of its own: `config` and `seed` YAML (the demo's users).
+    fn with(config: &str, seed: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let demo = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/demo.yaml")).unwrap();
+        let users = &demo[demo.find("\nusers:").unwrap()..demo.find("\napps:").unwrap()];
+        let yaml = format!("database: app.db\nseed: seed.yaml\n{users}\n{config}");
+        std::fs::write(dir.path().join("app.yaml"), yaml).unwrap();
+        std::fs::write(dir.path().join("seed.yaml"), seed).unwrap();
+        let (_, router) = firerow::open(&dir.path().join("app.yaml")).unwrap();
+        Demo { _dir: dir, router }
+    }
+
     async fn send(&self, req: Request<Body>) -> Res {
         let res = self.router.clone().oneshot(req).await.unwrap();
         let header = |h| res.headers().get(h).and_then(|v| v.to_str().ok()).map(String::from);
@@ -141,6 +153,7 @@ async fn every_page_answers() {
         "/a/org/v/pipeline",
         "/a/org/v/events?g=planned",
         "/a/org/v/active",
+        "/a/org/v/upcoming",
         "/a/org/t/site",
         "/a/org/t/event/1",
         "/a/org/t/site/1?partial=1&back=/a/org/v/sites",
@@ -170,6 +183,12 @@ async fn pages_show_the_data() {
     assert!(user.contains("Administrateur · Halle Tony Garnier"), "display with {{parent.name}}");
     let person = demo.get("/a/family/t/person/6", Some(&admin)).await.body;
     assert!(person.contains("Pierre Dupont") && person.contains("Jean Dupont"), "chained lookups");
+    // Expressions: a filter with $now, a computed age from $today.
+    let upcoming = demo.get("/a/org/v/upcoming", Some(&admin)).await.body;
+    assert!(upcoming.contains("2027-04-28") && !upcoming.contains("Salon du vélo"), "future events only");
+    assert!(!upcoming.contains("Fête du fleuve"), "cancelled events left out");
+    let jean = demo.row("family", "person", 1).await.unwrap();
+    assert!(jean["fields"]["age"].as_f64().unwrap() >= 94.0, "{jean}");
 }
 
 #[tokio::test]
@@ -373,4 +392,50 @@ async fn api_writes() {
     let deleted = demo.api("DELETE", "/api/org/site/3", None, Some(BOT)).await.json();
     assert_eq!(deleted["deleted"], json!({ "site": 1, "event": 3, "role": 1, "user": 1 }));
     assert!(demo.row("org", "event", 9).await.is_none());
+}
+
+/// `$me` is the row of the logged-in user: the same view shows each user
+/// their own rows, request after request.
+#[tokio::test]
+async fn me_is_the_logged_in_user() {
+    let demo = Demo::with(
+        r#"
+apps:
+  work:
+    me: member.login
+    tables:
+      member: { fields: { name: string, login: string } }
+      task:
+        fields:
+          title: string
+          owner: { type: relation, table: member }
+          due: date
+          late: { compute: { lt: [$due, $today] } }
+    views:
+      mine: { type: list, table: task, filter: { eq: [$owner, $me] } }
+      late: { type: list, table: task, filter: $late }
+"#,
+        r#"
+work:
+  member:
+    - { _id: a, name: Ann, login: admin }
+    - { _id: u, name: Ugo, login: user }
+  task:
+    - { title: Admin task, owner: a, due: 2000-01-01 }
+    - { title: User task, owner: u, due: 2999-01-01 }
+"#,
+    );
+    let (admin, user) = (demo.login("admin").await, demo.login("user").await);
+    for _ in 0..2 {
+        let page = demo.get("/a/work/v/mine", Some(&admin)).await.body;
+        assert!(page.contains("Admin task") && !page.contains("User task"), "admin sees their task only");
+        let page = demo.get("/a/work/v/mine", Some(&user)).await.body;
+        assert!(page.contains("User task") && !page.contains("Admin task"), "user sees their task only");
+    }
+    let page = demo.get("/a/work/v/late", Some(&user)).await.body;
+    assert!(page.contains("Admin task") && !page.contains("User task"), "$today");
+    // The API filters on computed fields too.
+    let rows = demo.api("GET", "/api/work/task?late=true", None, Some(BOT)).await.json();
+    assert_eq!(rows["total"], 1);
+    assert_eq!(rows["rows"][0]["fields"]["late"], true);
 }
