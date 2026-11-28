@@ -65,11 +65,15 @@ pub fn hash_password_cli() -> Result<()> {
 pub struct Sessions(Mutex<HashMap<String, (String, Instant)>>);
 
 impl Sessions {
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, (String, Instant)>> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     pub fn create(&self, user: &str) -> Result<String> {
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).map_err(|e| anyhow!("no randomness: {e}"))?;
         let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        let mut map = self.0.lock().unwrap();
+        let mut map = self.map();
         let now = Instant::now();
         map.retain(|_, (_, exp)| *exp > now);
         map.insert(token.clone(), (user.to_string(), now + SESSION_TTL));
@@ -77,12 +81,12 @@ impl Sessions {
     }
 
     pub fn user(&self, token: &str) -> Option<String> {
-        let map = self.0.lock().unwrap();
+        let map = self.map();
         map.get(token).filter(|(_, exp)| *exp > Instant::now()).map(|(u, _)| u.clone())
     }
 
     pub fn remove(&self, token: &str) {
-        self.0.lock().unwrap().remove(token);
+        self.map().remove(token);
     }
 }
 

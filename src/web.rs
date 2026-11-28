@@ -25,6 +25,14 @@ pub struct AppState {
     pub sessions: Sessions,
 }
 
+impl AppState {
+    /// The database connection. A panic while it was held (a bug) does not
+    /// make every later request fail: the connection itself is still usable.
+    fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
 /// An app as seen by the current user: `write` is false for read-only users,
 /// whose pages show no create / edit / delete / link buttons.
 pub struct Ctx<'a> {
@@ -76,6 +84,10 @@ pub fn router(state: Arc<AppState>) -> Router {
 /// Resolves the session user, sends anonymous visitors to the login page and
 /// refuses access to apps the user is not allowed to use.
 async fn require_auth(State(st): St, mut req: Request, next: Next) -> Response {
+    // Cross-site request forgery: changes only from our own pages.
+    if req.method() == axum::http::Method::POST && !same_origin(req.headers()) {
+        return (StatusCode::FORBIDDEN, "Cross-site request refused.").into_response();
+    }
     let user = auth::cookie_token(req.headers()).and_then(|t| st.sessions.user(&t));
     let path = req.uri().path().to_string();
     if st.cfg.auth_enabled() && user.is_none() && path != "/login" && !path.starts_with("/assets/") {
@@ -120,7 +132,29 @@ struct LoginForm {
 
 /// Only local paths are accepted as redirect targets.
 fn safe_next(next: Option<&str>) -> &str {
-    next.filter(|n| n.starts_with('/') && !n.starts_with("//") && !n.starts_with("/\\")).unwrap_or("/")
+    next.and_then(local_path).unwrap_or("/")
+}
+
+/// `url` if it is a path of this site, safe to redirect to: a single leading
+/// `/`, no backslash (browsers read `/\host` as `//host`), no control
+/// characters. Every redirect target taken from a request goes through it.
+fn local_path(url: &str) -> Option<&str> {
+    let ok = url.starts_with('/')
+        && !url.starts_with("//")
+        && !url.contains('\\')
+        && !url.chars().any(char::is_control);
+    ok.then_some(url)
+}
+
+/// Whether a state-changing request comes from this site: when the browser
+/// says where it comes from (`Origin`, else `Referer`), that host must be
+/// ours (`Host`, or `X-Forwarded-Host` behind a proxy). Requests without
+/// either header (non-browser clients) pass.
+fn same_origin(headers: &axum::http::HeaderMap) -> bool {
+    let get = |h: &str| headers.get(h).and_then(|v| v.to_str().ok());
+    let Some(from) = get("origin").or_else(|| get("referer")) else { return true };
+    let authority = from.split_once("://").map_or("", |(_, rest)| rest).split('/').next().unwrap_or("");
+    [get("x-forwarded-host"), get("host")].into_iter().flatten().any(|h| h.eq_ignore_ascii_case(authority))
 }
 
 fn login_form(st: &AppState, next: &str, error: Option<&str>) -> Response {
@@ -186,8 +220,10 @@ impl<E: Into<anyhow::Error>> From<E> for AppError {
 }
 
 impl IntoResponse for AppError {
+    /// Details (SQL errors…) go to the server log, not to the browser.
     fn into_response(self) -> Response {
-        (StatusCode::INTERNAL_SERVER_ERROR, format!("Internal error: {:#}", self.0)).into_response()
+        eprintln!("error: {:#}", self.0);
+        (StatusCode::INTERNAL_SERVER_ERROR, "Internal error (details in the server log).").into_response()
     }
 }
 
@@ -713,31 +749,15 @@ async fn create(
         return not_found("table");
     }
     let form: HashMap<String, String> = form.into_iter().collect();
-    let back = form
-        .get("_return")
-        .filter(|r| r.starts_with('/') && !r.starts_with("//"))
-        .cloned()
-        .unwrap_or_else(|| format!("{}/t/{table}", cfg.base));
-    let parent_id = match form.get("_parent").map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        None => None,
-        Some(s) => match s.parse::<i64>() {
-            Ok(id) => Some(id),
-            Err(_) => return Ok(redirect_error(&back, "invalid parent")),
-        },
-    };
-    let res = {
-        let conn = st.conn.lock().unwrap();
-        db::insert(&conn, cfg, &table, parent_id, &form)
-    };
-    Ok(match res {
-        Ok(_) => Redirect::to(&back).into_response(),
-        Err(e) => redirect_error(&back, &e),
-    })
+    let back = form_back(&form, format!("{}/t/{table}", cfg.base));
+    let Ok(parent_id) = form_id(&form, "_parent") else { return Ok(redirect_error(&back, "invalid parent")) };
+    let conn = st.db();
+    Ok(done(&back, db::insert(&conn, cfg, &table, parent_id, &form).map(|_| ())))
 }
 
 /// Local `_return` of a submitted form, or `default`.
 fn form_back(form: &HashMap<String, String>, default: String) -> String {
-    form.get("_return").filter(|r| r.starts_with('/') && !r.starts_with("//")).cloned().unwrap_or(default)
+    form.get("_return").and_then(|r| local_path(r)).map(String::from).unwrap_or(default)
 }
 
 fn form_id(form: &HashMap<String, String>, key: &str) -> Result<Option<i64>, ()> {
@@ -766,7 +786,7 @@ async fn update(
     let form: HashMap<String, String> = form.into_iter().collect();
     let back = form_back(&form, format!("{}/t/{table}/{id}", cfg.base));
     let Ok(parent_id) = form_id(&form, "_parent") else { return Ok(redirect_error(&back, "invalid parent")) };
-    let conn = st.conn.lock().unwrap();
+    let conn = st.db();
     Ok(done(&back, db::update(&conn, cfg, &table, id, parent_id, &form)))
 }
 
@@ -781,7 +801,7 @@ async fn delete(
     }
     let form: HashMap<String, String> = form.into_iter().collect();
     let back = form_back(&form, format!("{}/t/{table}", cfg.base));
-    let conn = st.conn.lock().unwrap();
+    let conn = st.db();
     Ok(done(&back, db::delete(&conn, cfg, &table, id).map_err(|e| e.to_string())))
 }
 
@@ -801,7 +821,7 @@ async fn link(
         return Ok(redirect_error(&back, "nothing to link"));
     };
     let col = form.get("_col").map(String::as_str).unwrap_or("");
-    let conn = st.conn.lock().unwrap();
+    let conn = st.db();
     Ok(done(&back, db::set_link(&conn, cfg, &table, row, col, Some(to))))
 }
 
@@ -818,7 +838,7 @@ async fn unlink(
     let form: HashMap<String, String> = form.into_iter().collect();
     let back = form_back(&form, format!("{}/t/{table}/{id}", cfg.base));
     let col = form.get("_col").map(String::as_str).unwrap_or("");
-    let conn = st.conn.lock().unwrap();
+    let conn = st.db();
     Ok(done(&back, db::set_link(&conn, cfg, &table, id, col, None)))
 }
 
@@ -1121,7 +1141,7 @@ async fn home(State(st): St, Extension(viewer): Extension<Viewer>) -> Page {
 /// Overview of an app: what it holds, its views and its tables.
 async fn app_home(State(st): St, Extension(viewer): Extension<Viewer>, Path(app): Path<String>) -> Page {
     let cfg = &Ctx::new(&st.cfg, app_or_404!(st, app), &viewer);
-    let conn = st.conn.lock().unwrap();
+    let conn = st.db();
     let counts: Vec<(&str, i64)> = cfg
         .tables
         .keys()
@@ -1287,7 +1307,7 @@ async fn view_page(
     let cfg = &Ctx::new(&st.cfg, app_or_404!(st, app), &viewer);
     let Some(view) = cfg.views.get(&name) else { return not_found("view") };
     let here = return_url(&uri);
-    let conn = st.conn.lock().unwrap();
+    let conn = st.db();
     let content = match &view.kind {
         ViewKind::List { table, columns, rows } => list_view(
             cfg,
@@ -1328,7 +1348,7 @@ async fn table_page(
     if !cfg.tables.contains_key(&table) {
         return not_found("table");
     }
-    let conn = st.conn.lock().unwrap();
+    let conn = st.db();
     let content = list_view(cfg, &conn, None, &table, None, None, None, &return_url(&uri))?;
     let title = cfg.table_label(&table);
     let body = html! { h1 { (title) } (error_banner(&q)) (content) };
@@ -1896,17 +1916,17 @@ async fn record_page(
     if !cfg.tables.contains_key(&table) {
         return not_found("table");
     }
-    let conn = st.conn.lock().unwrap();
+    let conn = st.db();
     let Some(row) = db::get(&conn, cfg, &table, id)? else { return not_found("record") };
     let partial = q.partial.is_some();
     // In the modal, forms return to the page behind it, with the modal reopened.
-    let here = match q.back.as_deref().filter(|b| partial && b.starts_with('/') && !b.starts_with("//")) {
+    let here = match q.back.as_deref().filter(|_| partial).and_then(local_path) {
         Some(back) => with_param(back, "open", uri.path()),
         None => return_url(&uri),
     };
 
     // Once deleted: the page behind the modal, else the table.
-    let after_delete = match q.back.as_deref().filter(|b| partial && b.starts_with('/') && !b.starts_with("//")) {
+    let after_delete = match q.back.as_deref().filter(|_| partial).and_then(local_path) {
         Some(back) => back.to_string(),
         None => format!("{}/t/{table}", cfg.base),
     };
