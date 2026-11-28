@@ -398,10 +398,10 @@ curl -H "Authorization: Bearer frw_6abbcf1b20a9c9ddbf55a0b1ade3f6c507d67dff21d3d
 ### Development
 
 ```bash
-cargo test          # config validation, schema, cascades, computed fields, labels, security helpers
+cargo test          # unit tests, then end-to-end tests of the demo (tests/demo.rs)
 cargo clippy        # no warnings expected
 cargo fmt           # rustfmt.toml: 120 columns
-scripts/smoke.sh    # end-to-end: every demo page and action, access rights, redirects
+scripts/smoke.sh    # quick check of the built binary (--release for the release build)
 cargo run -- --help
 ```
 
@@ -417,7 +417,9 @@ cargo run -- --help
 | `src/web/api.rs` | the JSON API and its token authentication |
 | `src/web/session.rs`, `src/web/assets.rs` | login / logout; assets and icons |
 | `src/assets/` | `app.css`, `app.js`, `themes/*.css`, `icon.svg` — compiled into the binary, served under `/assets/` with a content hash |
-| `scripts/smoke.sh` | end-to-end test of the demo (pages, actions, rights, API) |
+| `src/lib.rs`, `src/main.rs` | `firerow::open` (config, database, router); the command line |
+| `tests/demo.rs` | end-to-end tests on a fresh copy of the demo, through the router in memory: pages, forms, access rights, origin and redirect checks, board moves, API |
+| `scripts/smoke.sh` | starts the built binary on the demo and checks a few pages and API calls |
 | `scripts/seed/` | `csv2seed.py`, `dir2seed.py`: seed YAML from CSV files or a directory tree |
 
 Every redirect target taken from a request goes through `local_path` (no

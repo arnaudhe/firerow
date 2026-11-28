@@ -1,0 +1,376 @@
+//! End-to-end tests of the demo (`examples/demo.yaml`): every page, form
+//! action, access right, security check and API route, through the real
+//! router, in memory (no server, no port). Each test runs on its own copy of
+//! the demo database, so tests are independent and run in parallel.
+
+use std::path::Path;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+/// Token of the demo's API-only user `bot` (write on `org`, read on `family`).
+const BOT: &str = "frw_6abbcf1b20a9c9ddbf55a0b1ade3f6c507d67dff21d3d5f33dc5f50308997355";
+
+/// A fresh copy of the demo.
+struct Demo {
+    _dir: tempfile::TempDir,
+    router: Router,
+}
+
+/// A response: status, redirect target and body.
+struct Res {
+    status: StatusCode,
+    location: Option<String>,
+    cookie: Option<String>,
+    body: String,
+}
+
+impl Res {
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap_or_else(|e| panic!("not JSON ({e}): {}", self.body))
+    }
+    fn location(&self) -> &str {
+        self.location.as_deref().unwrap_or_else(|| panic!("no redirect (status {})", self.status))
+    }
+}
+
+impl Demo {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+        for f in ["demo.yaml", "demo.seed.yaml"] {
+            std::fs::copy(examples.join(f), dir.path().join(f)).unwrap();
+        }
+        let (_, router) = firerow::open(&dir.path().join("demo.yaml")).unwrap();
+        Demo { _dir: dir, router }
+    }
+
+    async fn send(&self, req: Request<Body>) -> Res {
+        let res = self.router.clone().oneshot(req).await.unwrap();
+        let header = |h| res.headers().get(h).and_then(|v| v.to_str().ok()).map(String::from);
+        let (status, location, cookie) = (res.status(), header(header::LOCATION), header(header::SET_COOKIE));
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        Res { status, location, cookie, body: String::from_utf8_lossy(&bytes).into_owned() }
+    }
+
+    /// Logs in and returns the session cookie.
+    async fn login(&self, user: &str) -> String {
+        let res = self.form("/login", None, &[("username", user), ("password", user)]).await;
+        assert_eq!(res.status, StatusCode::SEE_OTHER, "login {user}");
+        res.cookie.expect("session cookie").split(';').next().unwrap().to_string()
+    }
+
+    async fn get(&self, path: &str, cookie: Option<&str>) -> Res {
+        let mut req = Request::get(path);
+        if let Some(c) = cookie {
+            req = req.header(header::COOKIE, c);
+        }
+        self.send(req.body(Body::empty()).unwrap()).await
+    }
+
+    async fn form(&self, path: &str, cookie: Option<&str>, fields: &[(&str, &str)]) -> Res {
+        self.form_with(path, cookie, fields, None).await
+    }
+
+    async fn form_with(&self, path: &str, cookie: Option<&str>, fields: &[(&str, &str)], origin: Option<&str>) -> Res {
+        let body: String =
+            fields.iter().map(|(k, v)| format!("{}={}", urlencode(k), urlencode(v))).collect::<Vec<_>>().join("&");
+        let mut req = Request::post(path).header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        if let Some(c) = cookie {
+            req = req.header(header::COOKIE, c);
+        }
+        if let Some(o) = origin {
+            req = req.header(header::ORIGIN, o);
+        }
+        self.send(req.body(Body::from(body)).unwrap()).await
+    }
+
+    /// An API call with the `bot` token (`token: None` for no token).
+    async fn api(&self, method: &str, path: &str, body: Option<Value>, token: Option<&str>) -> Res {
+        let mut req = Request::builder().method(method).uri(path);
+        if let Some(t) = token {
+            req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
+        }
+        let body = match body {
+            Some(b) => {
+                req = req.header(header::CONTENT_TYPE, "application/json");
+                Body::from(b.to_string())
+            }
+            None => Body::empty(),
+        };
+        self.send(req.body(body).unwrap()).await
+    }
+
+    /// A row through the API, `None` when it does not exist.
+    async fn row(&self, app: &str, table: &str, id: i64) -> Option<Value> {
+        let res = self.api("GET", &format!("/api/{app}/{table}/{id}"), None, Some(BOT)).await;
+        (res.status == StatusCode::OK).then(|| res.json())
+    }
+}
+
+fn urlencode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn every_page_answers() {
+    let demo = Demo::new();
+    let admin = demo.login("admin").await;
+    for path in [
+        "/",
+        "/a/org",
+        "/a/family",
+        "/a/org/v/sites",
+        "/a/org/v/sites?sel=1",
+        "/a/org/v/sites?sel=1,1",
+        "/a/org/v/years?sel=2",
+        "/a/org/v/sites_tree",
+        "/a/org/v/staff?sel=1,2",
+        "/a/org/v/venues",
+        "/a/org/v/venues?sel=2&g=x",
+        "/a/org/v/members?g=limited",
+        "/a/org/v/pipeline",
+        "/a/org/v/events?g=planned",
+        "/a/org/v/active",
+        "/a/org/t/site",
+        "/a/org/t/event/1",
+        "/a/org/t/site/1?partial=1&back=/a/org/v/sites",
+        "/a/family/v/family",
+        "/a/family/v/people?sel=3",
+        "/a/family/v/youngest",
+        "/a/family/v/genealogy?sel=1,3",
+        "/assets/app.css",
+        "/assets/app.js",
+        "/assets/icon.svg",
+    ] {
+        assert_eq!(demo.get(path, Some(&admin)).await.status, StatusCode::OK, "GET {path}");
+    }
+    assert_eq!(demo.get("/a/org/t/nope", Some(&admin)).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(demo.get("/a/org/t/site/999", Some(&admin)).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(demo.get("/a/nope", Some(&admin)).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn pages_show_the_data() {
+    let demo = Demo::new();
+    let admin = demo.login("admin").await;
+    let page = demo.get("/a/org/v/events?g=planned", Some(&admin)).await.body;
+    assert!(page.contains("Nuits sonores") && !page.contains("Salon de l&#39;agriculture"), "group filter");
+    // Labels using linked rows, computed fields, lookups.
+    let user = demo.get("/a/org/t/user/1", Some(&admin)).await.body;
+    assert!(user.contains("Administrateur · Halle Tony Garnier"), "display with {{parent.name}}");
+    let person = demo.get("/a/family/t/person/6", Some(&admin)).await.body;
+    assert!(person.contains("Pierre Dupont") && person.contains("Jean Dupont"), "chained lookups");
+}
+
+#[tokio::test]
+async fn access_rights() {
+    let demo = Demo::new();
+    let anonymous = demo.get("/a/org/v/events", None).await;
+    assert_eq!(anonymous.status, StatusCode::SEE_OTHER);
+    assert!(anonymous.location().starts_with("/login?next="));
+    assert_eq!(
+        demo.form("/login", None, &[("username", "admin"), ("password", "nope")]).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let user = demo.login("user").await; // read-only on org, nothing on family
+    assert_eq!(demo.get("/a/family", Some(&user)).await.status, StatusCode::FORBIDDEN);
+    let events = demo.get("/a/org/v/events", Some(&user)).await;
+    assert_eq!(events.status, StatusCode::OK);
+    assert!(events.body.contains("Read only") && !events.body.contains("create-btn"), "no Create button");
+    let write = demo.form("/a/org/create/site", Some(&user), &[("name", "X")]).await;
+    assert_eq!(write.status, StatusCode::FORBIDDEN);
+    let admin = demo.login("admin").await;
+    assert!(demo.get("/a/org/v/events", Some(&admin)).await.body.contains("create-btn"));
+}
+
+#[tokio::test]
+async fn security_checks() {
+    let demo = Demo::new();
+    let admin = demo.login("admin").await;
+    // Cross-site form posts are refused (with or without a session).
+    let cross = demo.form_with("/a/org/create/site", Some(&admin), &[("name", "X")], Some("http://evil.example")).await;
+    assert_eq!(cross.status, StatusCode::FORBIDDEN);
+    let same = demo.form_with("/a/org/create/site", Some(&admin), &[("name", "X")], Some("http://localhost")).await;
+    assert_eq!(same.status, StatusCode::FORBIDDEN, "no Host header here: origin does not match");
+    // Redirect targets stay on the site.
+    let res = demo.form("/a/org/create/site", Some(&admin), &[("name", "Y"), ("_return", "/\\evil.example")]).await;
+    assert_eq!(res.location(), "/a/org/t/site");
+    let res =
+        demo.form("/login", None, &[("username", "admin"), ("password", "admin"), ("next", "//evil.example")]).await;
+    assert_eq!(res.location(), "/");
+}
+
+#[tokio::test]
+async fn create_edit_delete() {
+    let demo = Demo::new();
+    let admin = demo.login("admin").await;
+    let res = demo
+        .form(
+            "/a/org/create/site",
+            Some(&admin),
+            &[("name", "Zénith"), ("city", "Nantes"), ("_return", "/a/org/t/site")],
+        )
+        .await;
+    assert_eq!(res.location(), "/a/org/t/site");
+    let site = demo.row("org", "site", 4).await.expect("created");
+    assert_eq!(site["fields"]["name"], "Zénith");
+
+    // Invalid values come back as an error, nothing is written.
+    let res = demo
+        .form(
+            "/a/org/create/event",
+            Some(&admin),
+            &[("_parent", "4"), ("title", "T"), ("year", "1"), ("status", "bogus")],
+        )
+        .await;
+    assert!(res.location().contains("error="), "{}", res.location());
+    assert!(demo.row("org", "event", 12).await.is_none());
+
+    let res = demo.form("/a/org/update/site/4", Some(&admin), &[("name", "Le Zénith"), ("city", "Nantes")]).await;
+    assert!(!res.location().contains("error="));
+    assert_eq!(demo.row("org", "site", 4).await.unwrap()["fields"]["name"], "Le Zénith");
+
+    // Deleting a site deletes its events (and roles, users), keeps the years.
+    let res = demo.form("/a/org/delete/site/2", Some(&admin), &[("_return", "/a/org/t/site")]).await;
+    assert_eq!(res.location(), "/a/org/t/site");
+    assert!(demo.row("org", "site", 2).await.is_none());
+    assert!(demo.row("org", "event", 5).await.is_none(), "cascade");
+    assert!(demo.row("org", "year", 1).await.is_some());
+}
+
+#[tokio::test]
+async fn links_and_cycles() {
+    let demo = Demo::new();
+    let admin = demo.login("admin").await;
+    // Jean (1) cannot become a child of his great-grandchild Emma (10).
+    let res = demo.form("/a/family/update/person/1", Some(&admin), &[("_parent", "10"), ("name", "Jean")]).await;
+    assert!(res.location().contains("error="));
+    // Link Léa (8) under Marthe (2), then unlink her: she becomes a root.
+    demo.form("/a/family/link/person", Some(&admin), &[("_row", "8"), ("_col", "parent_id"), ("_to", "2")]).await;
+    assert_eq!(demo.row("family", "person", 8).await.unwrap()["parent_id"], 2);
+    demo.form("/a/family/unlink/person/8", Some(&admin), &[("_col", "parent_id")]).await;
+    assert_eq!(demo.row("family", "person", 8).await.unwrap()["parent_id"], Value::Null);
+    // A required relation cannot be unlinked.
+    let res = demo.form("/a/org/unlink/event/1", Some(&admin), &[("_col", "year")]).await;
+    assert!(res.location().contains("error="));
+}
+
+#[tokio::test]
+async fn board_moves() {
+    let demo = Demo::new();
+    let admin = demo.login("admin").await;
+    let res = demo.form("/a/org/set/event/4", Some(&admin), &[("_field", "status"), ("_value", "cancelled")]).await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT);
+    assert_eq!(demo.row("org", "event", 4).await.unwrap()["fields"]["status"], "cancelled");
+    let res = demo.form("/a/org/set/event/4", Some(&admin), &[("_field", "status"), ("_value", "bogus")]).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+    let user = demo.login("user").await;
+    let res = demo.form("/a/org/set/event/4", Some(&user), &[("_field", "status"), ("_value", "planned")]).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn api_authentication() {
+    let demo = Demo::new();
+    assert_eq!(demo.api("GET", "/api", None, None).await.status, StatusCode::UNAUTHORIZED);
+    let bad = demo.api("GET", "/api", None, Some("frw_nope")).await;
+    assert_eq!(bad.status, StatusCode::UNAUTHORIZED);
+    assert!(bad.json()["error"].as_str().unwrap().contains("invalid token"));
+    let apps = demo.api("GET", "/api", None, Some(BOT)).await.json();
+    assert_eq!(
+        apps["apps"],
+        json!([
+            { "name": "org", "title": "Organisation", "access": "write" },
+            { "name": "family", "title": "Family", "access": "read" },
+        ])
+    );
+    // A logged-in browser can use its session; cross-site changes are refused.
+    let user = demo.login("user").await;
+    let req = Request::get("/api/org/site").header(header::COOKIE, &user).body(Body::empty()).unwrap();
+    assert_eq!(demo.send(req).await.status, StatusCode::OK);
+    let req = Request::delete("/api/org/site/1")
+        .header(header::COOKIE, &user)
+        .header(header::ORIGIN, "http://evil.example")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(demo.send(req).await.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn api_reads() {
+    let demo = Demo::new();
+    let schema = demo.api("GET", "/api/org", None, Some(BOT)).await.json();
+    let status = &schema["tables"]["event"]["fields"]["status"];
+    assert_eq!(status["type"], "enum");
+    assert_eq!(status["values"][0]["value"], "planned");
+    assert_eq!(schema["tables"]["event"]["fields"]["per_day"]["computed"], true);
+
+    let list = demo.api("GET", "/api/org/event?status=planned&sort=starts_at&limit=2", None, Some(BOT)).await.json();
+    assert_eq!(list["total"], 3);
+    assert_eq!(list["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(list["rows"][0]["label"], "Nuits sonores");
+    let page2 = demo.api("GET", "/api/org/event?status=planned&sort=starts_at&limit=2&offset=2", None, Some(BOT)).await;
+    assert_eq!(page2.json()["rows"].as_array().unwrap().len(), 1);
+    let children = demo.api("GET", "/api/org/event?parent=1", None, Some(BOT)).await.json();
+    assert_eq!(children["total"], 4);
+    let leaves = demo.api("GET", "/api/family/person?kids=0", None, Some(BOT)).await.json();
+    assert_eq!(leaves["total"], 5, "filter on a count field");
+
+    let event = demo.api("GET", "/api/org/event/4", None, Some(BOT)).await.json();
+    assert_eq!(event["parent_id"], 1);
+    assert_eq!(event["fields"]["city"], "Lyon", "lookup");
+    assert_eq!(event["fields"]["year"], 2, "relation as id");
+
+    for (path, want) in [
+        ("/api/org/nope", 404),
+        ("/api/org/event/999", 404),
+        ("/api/org/event?nope=1", 400),
+        ("/api/org/event?sort=nope", 400),
+    ] {
+        assert_eq!(demo.api("GET", path, None, Some(BOT)).await.status.as_u16(), want, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn api_writes() {
+    let demo = Demo::new();
+    let new_event = json!({ "parent_id": 1, "fields": { "title": "API", "year": 2, "status": "planned", "attendees": 120, "days": 2 } });
+    let created = demo.api("POST", "/api/org/event", Some(new_event), Some(BOT)).await;
+    assert_eq!(created.status, StatusCode::CREATED);
+    let created = created.json();
+    assert_eq!(created["fields"]["per_day"], 60.0, "computed on read");
+    let id = created["id"].as_i64().unwrap();
+
+    let patched =
+        demo.api("PATCH", &format!("/api/org/event/{id}"), Some(json!({ "fields": { "days": 4 } })), Some(BOT)).await;
+    assert_eq!(patched.json()["fields"]["per_day"], 30.0);
+    assert_eq!(patched.json()["fields"]["title"], "API", "other fields kept");
+
+    for (body, msg) in [
+        (json!({ "parent_id": 1, "fields": { "title": "x", "year": 2, "status": "bogus" } }), "not one of"),
+        (json!({ "parent_id": 1, "fields": { "title": "x", "per_day": 3 } }), "computed"),
+        (json!({ "fields": { "nope": 1 } }), "unknown field"),
+        (json!({ "nope": 1 }), "invalid JSON body"),
+    ] {
+        let res = demo.api("POST", "/api/org/event", Some(body), Some(BOT)).await;
+        assert_eq!(res.status, StatusCode::BAD_REQUEST);
+        assert!(res.json()["error"].as_str().unwrap().contains(msg), "{}", res.body);
+    }
+    let read_only = demo.api("POST", "/api/family/person", Some(json!({ "fields": { "name": "X" } })), Some(BOT)).await;
+    assert_eq!(read_only.status, StatusCode::FORBIDDEN);
+
+    let deleted = demo.api("DELETE", "/api/org/site/3", None, Some(BOT)).await.json();
+    assert_eq!(deleted["deleted"], json!({ "site": 1, "event": 3, "role": 1, "user": 1 }));
+    assert!(demo.row("org", "event", 9).await.is_none());
+}
