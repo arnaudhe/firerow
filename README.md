@@ -378,7 +378,7 @@ Dans les vues, la fiche s'ouvre dans une fenêtre modale (clic sur une ligne de
 table, un lien vers une ligne, un nœud d'arbre, la flèche ↗ ou la dernière
 colonne d'une vue colonnes). Les liens de la modale y restent ; l'URL de la page garde
 `?open=<fiche>`, si bien qu'un rechargement ou une création faite depuis la
-modale la rouvre. « Open page ↗ » ouvre la fiche en pleine page ; sans
+modale la rouvre. « Full page » ouvre la fiche en pleine page ; sans
 JavaScript, les liens mènent directement à la page de la fiche.
 
 URL : `/a/<app>` (aperçu des vues et tables), `/a/<app>/v/<vue>`, et les pages

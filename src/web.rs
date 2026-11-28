@@ -406,7 +406,7 @@ dialog#record-modal[open] { display:flex; animation:pop .14s ease-out; }
 .modal-inner { display:flex; flex-direction:column; width:100%; max-height:92vh; }
 .modal-bar { display:flex; justify-content:flex-end; align-items:center; gap:1rem; padding:.5rem .7rem;
              border-bottom:1px solid var(--line); background:var(--card); }
-.modal-full { font-size:.88rem; }
+.modal-full { font-size:.88rem; display:inline-flex; align-items:center; gap:.35rem; }
 button.modal-close { background:none; border:0; color:var(--muted); font-size:1.5rem; line-height:1;
                      padding:.1rem .45rem; border-radius:6px; }
 button.modal-close:hover { background:var(--bg); color:var(--fg); }
@@ -509,6 +509,9 @@ const ICON_LINK: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill=
 const ICON_UNLINK: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>"#;
 
 const ICON_PLUS: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>"#;
+
+/// Two diagonal arrows pointing out (expand to full page).
+const ICON_EXPAND: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>"#;
 
 const ICON_OPEN: &str = r#"<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>"#;
 
@@ -749,7 +752,7 @@ fn layout(
                     dialog #record-modal aria-label="Record" {
                         div.modal-inner {
                             div.modal-bar {
-                                a.modal-full data-full href="#" { "Open page ↗" }
+                                a.modal-full data-full href="#" title="Open as a full page" { (PreEscaped(ICON_EXPAND)) "Full page" }
                                 button.modal-close type="button" aria-label="Close" { "×" }
                             }
                             // Initial focus on the content (not on the first link, with a ring).
