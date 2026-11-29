@@ -189,6 +189,16 @@ pub(super) fn record_form(
                 }
                 .render(cfg, conn)?
             }
+            // A bool is never empty: No or Yes.
+            (None, FieldType::Bool) => {
+                let yes = matches!(current, Some(Value::Integer(1)));
+                html! {
+                    select name=(name) autofocus[focus] {
+                        option value="0" selected[!yes] { "No" }
+                        option value="1" selected[yes] { "Yes" }
+                    }
+                }
+            }
             (None, FieldType::Enum) => {
                 let sel = current.map(db::show);
                 html! {

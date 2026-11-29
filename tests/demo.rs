@@ -454,3 +454,50 @@ work:
     assert_eq!(rows["total"], 1);
     assert_eq!(rows["rows"][0]["fields"]["late"], true);
 }
+
+/// A stored bool: a No / Yes drop-down (No by default), and a checklist
+/// view that ticks it in place.
+#[tokio::test]
+async fn checklists_tick_bools() {
+    let demo = Demo::with(
+        r#"
+apps:
+  todo:
+    users: { admin: write, user: read, bot: read }
+    tables:
+      task:
+        fields:
+          title: string
+          done: { type: bool, label: Done }
+          urgent: { type: bool, default: true }
+    views:
+      list: { type: checklist, table: task, field: done, fields: [urgent] }
+      open: { type: checklist, table: task, field: done, filter: { done: false } }
+"#,
+        "todo:\n  task:\n    - { title: Buy milk }\n    - { title: Call Ann, done: true }\n",
+    );
+    let (admin, user) = (demo.login("admin").await, demo.login("user").await);
+    let page = demo.get("/a/todo/v/list", Some(&admin)).await.body;
+    assert!(page.contains(r#"<li class="check-item" data-id="1">"#), "{page}");
+    assert!(page.contains(r#"<li class="check-item done" data-id="2"><input type="checkbox" checked"#));
+    assert!(page.contains(r#"<span class="check-done">1</span> / 2"#));
+    // The create form: No / Yes, with the defaults selected.
+    let form = &page[page.find("New record").unwrap()..];
+    assert!(
+        form.contains(r#"<select name="done"><option value="0" selected>No</option><option value="1">Yes</option>"#)
+    );
+    assert!(
+        form.contains(r#"<select name="urgent"><option value="0">No</option><option value="1" selected>Yes</option>"#)
+    );
+    // Tick, untick (what the page's script sends).
+    let tick = |v: &'static str| [("_field", "done"), ("_value", v)];
+    assert_eq!(demo.form("/a/todo/set/task/1", Some(&admin), &tick("1")).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(demo.row("todo", "task", 1).await.unwrap()["fields"]["done"], true);
+    assert_eq!(demo.get("/a/todo/v/open", Some(&admin)).await.body.matches(r#"<li class="check-item"#).count(), 0);
+    demo.form("/a/todo/set/task/2", Some(&admin), &tick("0")).await;
+    assert_eq!(demo.row("todo", "task", 2).await.unwrap()["fields"]["done"], false);
+    // Read-only: the boxes are disabled, and changes are refused.
+    let page = demo.get("/a/todo/v/list", Some(&user)).await.body;
+    assert!(page.contains(r#"type="checkbox" checked disabled"#));
+    assert_eq!(demo.form("/a/todo/set/task/1", Some(&user), &tick("0")).await.status, StatusCode::FORBIDDEN);
+}

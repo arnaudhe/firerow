@@ -87,6 +87,35 @@ function initBoards(root) {
   });
 }
 
+// Checklists: ticking a box saves the bool field at once; on failure the
+// box goes back and the reason is shown.
+function initChecklists(root) {
+  root.querySelectorAll('.checklist[data-set]').forEach(list => {
+    const count = () => {
+      const all = list.querySelectorAll('li.check-item').length;
+      const done = list.querySelectorAll('li.check-item input:checked').length;
+      list.querySelector('.check-done').textContent = done;
+      list.querySelector('.check-progress span').style.width = (all ? Math.floor(100 * done / all) : 0) + '%';
+    };
+    list.addEventListener('change', async e => {
+      const box = e.target;
+      if (!box.matches('li.check-item input[type=checkbox]')) return;
+      const item = box.closest('li.check-item');
+      const show = () => { item.classList.toggle('done', box.checked); count(); };
+      show();
+      const body = new URLSearchParams({ _field: list.dataset.field, _value: box.checked ? '1' : '0' });
+      try {
+        const res = await fetch(list.dataset.set.replace('{id}', item.dataset.id), { method: 'POST', body });
+        if (!res.ok) throw new Error(await res.text());
+      } catch (err) {
+        box.checked = !box.checked;
+        show();
+        alert(err.message || 'Could not save.');
+      }
+    });
+  });
+}
+
 function initTables(root) {
 root.querySelectorAll('.tcard').forEach(card => {
   const tbody = card.querySelector('tbody');
@@ -118,6 +147,7 @@ initColumns(document);
 initTables(document);
 initSearch(document);
 initBoards(document);
+initChecklists(document);
 
 // Record details open in a modal; the URL keeps `?open=<record>` so that a
 // reload, or a form submitted from the modal, shows it again.

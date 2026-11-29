@@ -40,7 +40,7 @@ fn column_def(cfg: &App, name: &str, f: &Field) -> String {
         FieldType::String | FieldType::Date | FieldType::Datetime | FieldType::Enum | FieldType::Url => {
             format!("\"{name}\" TEXT")
         }
-        FieldType::Bool => format!("\"{name}\" INTEGER"),
+        FieldType::Bool => format!("\"{name}\" INTEGER DEFAULT 0"),
         FieldType::Relation => format!(
             "\"{name}\" INTEGER REFERENCES \"{}\"(id) ON DELETE SET NULL",
             cfg.sql(f.table.as_deref().unwrap_or_default())
@@ -316,6 +316,8 @@ fn form_values(
 /// Validated value of a stored field from its submitted text (empty = NULL).
 fn field_value(conn: &Connection, cfg: &App, name: &str, f: &Field, raw: &str) -> Result<Value, String> {
     let label = f.label_or(name);
+    // A bool is never empty: no.
+    let raw = if f.kind == FieldType::Bool && raw.is_empty() { "0" } else { raw };
     let value = parse_value(f.kind, raw).map_err(|e| format!("{label}: {e}"))?;
     if let (FieldType::Enum, Value::Text(v)) = (f.kind, &value)
         && f.option(v).is_none()
@@ -578,7 +580,7 @@ pub(crate) fn parse_value(kind: FieldType, raw: &str) -> Result<Value, String> {
         FieldType::Date => NaiveDate::parse_from_str(raw, "%Y-%m-%d")
             .map(|d| Value::Text(d.format("%Y-%m-%d").to_string()))
             .map_err(|_| "expected a date YYYY-MM-DD".into()),
-        FieldType::Bool => match raw {
+        FieldType::Bool => match raw.to_lowercase().as_str() {
             "1" | "true" | "yes" => Ok(Value::Integer(1)),
             "0" | "false" | "no" => Ok(Value::Integer(0)),
             _ => Err("expected yes or no".into()),
@@ -1046,6 +1048,42 @@ apps:
             let mut c: crate::config::Config = serde_yaml::from_str(&y).unwrap();
             assert!(c.finish_load().is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn bools_are_never_empty() {
+        let yaml = r#"
+database: ":memory:"
+apps:
+  t:
+    tables:
+      task:
+        fields:
+          title: string
+          done: bool
+          active: { type: bool, default: true }
+"#;
+        let mut cfg: crate::config::Config = serde_yaml::from_str(yaml).unwrap();
+        cfg.finish_load().unwrap();
+        let a = &cfg.apps["t"];
+        let conn = Connection::open_in_memory().unwrap();
+        sync_schema(&conn, a).unwrap();
+        // Absent: the default (no, or `default: true`); empty: no.
+        let id = insert(&conn, a, "task", None, &form(&[("title", "A")])).unwrap();
+        insert(&conn, a, "task", None, &form(&[("title", "B"), ("done", "1"), ("active", "")])).unwrap();
+        insert(&conn, a, "task", None, &form(&[("title", "C"), ("done", "Yes"), ("active", "false")])).unwrap();
+        let rows = fetch(&conn, a, "task", Filter::All, None).unwrap();
+        let v = |r: &Row| (show(&r.values[1]), show(&r.values[2]));
+        assert_eq!(
+            rows.iter().map(v).collect::<Vec<_>>(),
+            [("0".into(), "1".into()), ("1".into(), "0".into()), ("1".into(), "0".into())]
+        );
+        assert!(insert(&conn, a, "task", None, &form(&[("done", "maybe")])).is_err());
+        // Ticked in place (a checklist), then cleared: no.
+        set_field(&conn, a, "task", id, "done", "1").unwrap();
+        assert_eq!(show(&get(&conn, a, "task", id).unwrap().unwrap().values[1]), "1");
+        set_field(&conn, a, "task", id, "done", "").unwrap();
+        assert_eq!(show(&get(&conn, a, "task", id).unwrap().unwrap().values[1]), "0");
     }
 
     #[test]

@@ -288,7 +288,7 @@ pub enum FieldType {
     Enum,
     /// Web address (http or https), shown as a clickable link.
     Url,
-    /// True or false (computed fields only, for now).
+    /// Yes or no: never empty (no unless `default: true`).
     Bool,
 }
 
@@ -346,6 +346,18 @@ pub enum ViewKind {
         /// The enum field whose values make the columns.
         column: String,
         /// Fields shown on the cards.
+        #[serde(default)]
+        fields: Vec<String>,
+        #[serde(flatten)]
+        rows: RowOptions,
+    },
+    /// Every row of a table with a checkbox for a stored `bool` field,
+    /// ticked or unticked in place.
+    Checklist {
+        table: String,
+        /// The stored `bool` field the checkboxes show and change.
+        field: String,
+        /// Fields shown under each row.
         #[serde(default)]
         fields: Vec<String>,
         #[serde(flatten)]
@@ -598,6 +610,9 @@ impl App {
                         bail!("{}: a computed field has no default", ctx());
                     }
                     f.default_expr = Some(expr::parse(d).with_context(|| format!("{}: default", ctx()))?);
+                } else if f.kind == FieldType::Bool && !f.is_computed() {
+                    // A stored bool is never empty: no unless told otherwise.
+                    f.default_expr = Some(Expr::Bool(false));
                 }
                 let sources = [f.compute.is_some(), f.lookup.is_some(), f.count.is_some(), f.sum.is_some()];
                 match sources.iter().filter(|x| **x).count() {
@@ -695,7 +710,8 @@ impl App {
                 let (table, rows) = match &view.kind {
                     ViewKind::List { table, rows, .. }
                     | ViewKind::Split { table, rows, .. }
-                    | ViewKind::Board { table, rows, .. } => (table, rows),
+                    | ViewKind::Board { table, rows, .. }
+                    | ViewKind::Checklist { table, rows, .. } => (table, rows),
                     _ => continue,
                 };
                 if !self.tables.contains_key(table) {
@@ -723,9 +739,10 @@ impl App {
         }
         for (v, e) in filters {
             match &mut self.views[&v].kind {
-                ViewKind::List { rows, .. } | ViewKind::Split { rows, .. } | ViewKind::Board { rows, .. } => {
-                    rows.expr = Some(e)
-                }
+                ViewKind::List { rows, .. }
+                | ViewKind::Split { rows, .. }
+                | ViewKind::Board { rows, .. }
+                | ViewKind::Checklist { rows, .. } => rows.expr = Some(e),
                 _ => {}
             }
         }
@@ -833,9 +850,6 @@ impl App {
         if f.decimals.is_some() && !(f.is_computed() && f.kind == FieldType::Number) {
             bail!("'decimals' is only for computed numbers");
         }
-        if f.kind == FieldType::Bool && !f.is_computed() {
-            bail!("'bool' is only for computed fields (conditions), for now");
-        }
         match (f.kind, &f.values) {
             (FieldType::Enum, None) => bail!("an enum needs 'values'"),
             (FieldType::Enum, Some(_)) => {
@@ -877,7 +891,10 @@ impl App {
                     check_fields(table, list)?;
                 }
             }
-            ViewKind::List { table, .. } | ViewKind::Split { table, .. } | ViewKind::Board { table, .. }
+            ViewKind::List { table, .. }
+            | ViewKind::Split { table, .. }
+            | ViewKind::Board { table, .. }
+            | ViewKind::Checklist { table, .. }
                 if !self.tables.contains_key(table) =>
             {
                 bail!("unknown table '{table}'");
@@ -896,6 +913,14 @@ impl App {
             ViewKind::Split { table, fields, rows } => {
                 check_fields(table, fields)?;
                 rows.validate(self, table)?;
+            }
+            ViewKind::Checklist { table, field, fields, rows } => {
+                check_fields(table, fields)?;
+                rows.validate(self, table)?;
+                let f = self.tables[table].fields.get(field);
+                if !f.is_some_and(|f| f.kind == FieldType::Bool && !f.is_computed()) {
+                    bail!("'field' must be a stored bool field of '{table}' (type: bool)");
+                }
             }
             ViewKind::List { table, columns, rows } => {
                 rows.validate(self, table)?;
@@ -1063,7 +1088,17 @@ mod tests {
                 "",
                 "declared as date",
             ),
-            ("      t: { fields: { b: bool } }", "", "only for computed"),
+            (
+                "      t: { fields: { b: string } }",
+                "      v: { type: checklist, table: t, field: b }",
+                "must be a stored bool field",
+            ),
+            (
+                "      t: { fields: { d: date, b: { compute: { empty: $d } } } }",
+                "      v: { type: checklist, table: t, field: b }",
+                "must be a stored bool field",
+            ),
+            ("      t: { fields: { b: { type: bool, default: maybe } } }", "", "'maybe' is not a condition"),
             ("      t: { fields: { x: string, y: { type: string, default: $x } } }", "", "cannot read $x"),
             ("      t: { fields: { y: { type: string, default: { format: \"#{id}\" } } } }", "", "cannot read {id}"),
             (

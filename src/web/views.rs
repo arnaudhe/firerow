@@ -155,6 +155,10 @@ pub(super) fn view_summary(cfg: &Ctx, k: &ViewKind) -> String {
             let by = cfg.tables[table].fields[column.as_str()].label_or(column).to_lowercase();
             format!("Board of {} by {by}", rows(table, o))
         }
+        ViewKind::Checklist { table, field, rows: o, .. } => {
+            let what = cfg.tables[table].fields[field.as_str()].label_or(field).to_lowercase();
+            format!("Checklist of {}: {what}", rows(table, o))
+        }
     }
 }
 
@@ -165,6 +169,7 @@ pub(super) fn view_icon(k: &ViewKind) -> &'static str {
         ViewKind::Tree { .. } => ICON_VIEW_TREE,
         ViewKind::Split { .. } => ICON_VIEW_SPLIT,
         ViewKind::Board { .. } => ICON_VIEW_BOARD,
+        ViewKind::Checklist { .. } => ICON_VIEW_CHECKLIST,
     }
 }
 
@@ -194,6 +199,10 @@ pub(super) async fn view_page(
         ViewKind::Tree { path, fields, max_depth } => {
             let steps = cfg.resolve_path(path)?;
             tree_view(cfg, &conn, &steps, fields, *max_depth, &here)?
+        }
+        ViewKind::Checklist { table, field, fields, rows } => {
+            let c = Checklist { view: &name, table, field, fields, rows };
+            checklist_view(cfg, &conn, &c, q.g.as_deref(), &here)?
         }
     };
     let title = view.title.as_deref().unwrap_or(&name);
@@ -725,6 +734,83 @@ pub(super) fn board_view(cfg: &Ctx, conn: &Connection, b: &Board, here: &str) ->
                     }
                     @let fixed = vec![(b.column.to_string(), value.map(String::from))];
                     div.col-foot { (create_form(cfg, conn, table, &fixed, here)?) }
+                }
+            }
+        }
+    })
+}
+
+/// A checklist view: the table, its stored bool field, the fields shown
+/// under each row, and which rows.
+pub(super) struct Checklist<'a> {
+    view: &'a str,
+    table: &'a str,
+    field: &'a str,
+    fields: &'a [String],
+    rows: &'a RowOptions,
+}
+
+/// Every row with a checkbox for a bool field, saved as soon as it is
+/// ticked (`POST .../set/<table>/<id>`), with a count of the ticked rows.
+pub(super) fn checklist_view(
+    cfg: &Ctx,
+    conn: &Connection,
+    c: &Checklist,
+    group: Option<&str>,
+    here: &str,
+) -> Result<Markup, AppError> {
+    use rusqlite::types::Value;
+    let table = c.table;
+    let t = &cfg.tables[table];
+    let all = db::fetch_where(conn, cfg, table, Filter::All, c.rows.expr.as_ref(), c.rows.sort())?;
+    let base = format!("{}/v/{}", cfg.base, c.view);
+    let grouped = Grouped::new(cfg, conn, table, c.rows.group.as_deref(), &all, group)?;
+    let bar = grouped.bar(&|g| view_url(&base, g, None));
+    let rows = grouped.rows;
+    let rels = db::relation_labels(conn, cfg, table)?;
+    let (idx, _, field) = t.fields.get_full(c.field).ok_or_else(|| anyhow::anyhow!("unknown field"))?;
+    let ticked = |r: &Row| matches!(r.values[idx], Value::Integer(1));
+    let done = rows.iter().filter(|r| ticked(r)).count();
+    let percent = if rows.is_empty() { 0 } else { done * 100 / rows.len() };
+    let shown: Vec<usize> = c.fields.iter().filter_map(|f| t.fields.get_index_of(f)).collect();
+    let set_url = format!("{}/set/{table}/{{id}}", cfg.base);
+    let what = field.label_or(c.field);
+    Ok(html! {
+        (bar)
+        div.tcard.checklist data-set=(set_url) data-field=(c.field) {
+            div.tcard-head {
+                div.tcard-title {
+                    (cfg.table_label(table))
+                    span.pill title={ (what) ": ticked / all" } { span.check-done { (done) } " / " (rows.len()) }
+                }
+                div.tcard-actions { (create_form(cfg, conn, table, &vec![], here)?) }
+            }
+            div.check-progress { span style={ "width:" (percent) "%" } {} }
+            @if rows.is_empty() {
+                div.tempty { "No rows." }
+            }
+            ul.check-items {
+                @for r in &rows {
+                    li.check-item.done[ticked(r)] data-id=(r.id) {
+                        input type="checkbox" checked[ticked(r)] disabled[!cfg.write]
+                            aria-label={ (what) ": " (r.display()) };
+                        div.check-body {
+                            a.check-link href={ (cfg.base) "/t/" (table) "/" (r.id) } { (r.display()) }
+                            @if !shown.is_empty() {
+                                div.item-meta {
+                                    @for i in &shown {
+                                        @if r.values[*i] != Value::Null {
+                                            @let (name, f) = t.fields.get_index(*i).unwrap();
+                                            span.meta {
+                                                @if f.kind != FieldType::Enum { span.k { (f.label_or(name)) } }
+                                                (render::value(cfg, table, r, *i, &rels, false))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

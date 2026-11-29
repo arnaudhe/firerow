@@ -317,3 +317,18 @@ a.board-link::after { content:""; position:absolute; inset:0; border-radius:var(
 a.board-link:hover { text-decoration:none; }
 li.board-card .item-meta { margin-top:.3rem; }
 .board-col .col-foot { border-top:0; padding:.2rem .55rem .7rem; }
+/* checklist */
+.check-progress { height:4px; background:var(--line); }
+.check-progress span { display:block; height:100%; background:var(--accent); transition:width .2s; }
+ul.check-items { list-style:none; margin:0; padding:0; }
+li.check-item { display:flex; gap:.8rem; align-items:flex-start; padding:.6rem 1rem; border-bottom:1px solid var(--line); }
+li.check-item:last-child { border-bottom:0; }
+li.check-item:hover { background:var(--bg); }
+li.check-item input[type=checkbox] { flex:none; width:1.15rem; height:1.15rem; margin:.15rem 0 0; padding:0;
+  accent-color:var(--accent); cursor:pointer; }
+li.check-item input[type=checkbox]:disabled { cursor:default; }
+li.check-item input[type=checkbox]:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.check-body { min-width:0; }
+a.check-link { color:var(--fg); font-weight:550; overflow-wrap:anywhere; }
+li.check-item.done a.check-link { color:var(--muted); text-decoration:line-through; }
+li.check-item .item-meta { margin-top:.2rem; }

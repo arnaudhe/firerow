@@ -130,7 +130,7 @@ person:
 | `enum` (`select`, `category`) | the value | drop-down, colored badge |
 | `url` | text | clickable link (new tab); only `http(s)`, `https://` added if missing |
 | `relation` | id of a row of `table:` | drop-down, link to the row |
-| `bool` | — (computed fields only) | Yes / No |
+| `bool` | `0` / `1`, never empty | drop-down No / Yes (No unless `default: true`); checkbox in a `checklist` |
 
 **Enums** take `values`, each `draft` or `{ value: draft, label: Draft, color: gray }`
 (same colors as apps; automatic when omitted).
@@ -235,6 +235,7 @@ first field (or the linked row's label when that field is a relation).
 | `columns` | Finder-like columns along a `path`; selecting a row shows its children next; the last column opens records |
 | `tree` | a nested tree along a `path` (recursion up to `max_depth`) |
 | `board` | kanban: a column per value of an enum `column`; drag cards to change the value |
+| `checklist` | every row with a checkbox for a `bool` `field`, ticked in place |
 
 **Paths** (`columns`, `tree`): each step follows `parent` or a relation from the
 previous one — `event` (found automatically when there is a single link) or
@@ -251,6 +252,16 @@ Read-only users get no drag and drop.
 
 ```yaml
 pipeline: { type: board, table: event, column: status, fields: [category, starts_at], sort: starts_at }
+```
+
+**Checklists** (`checklist`): every row of `table` with a checkbox for the
+stored `bool` field `field`; ticking or unticking saves at once. The header
+counts the ticked rows (with a progress bar); `fields` are shown under each
+row, and `filter` / `sort` / `group` work like lists (`filter: { done: false }`
+for what is left to do). Read-only users see disabled boxes.
+
+```yaml
+shopping: { type: checklist, table: item, field: taken, fields: [aisle, quantity], group: aisle }
 ```
 
 **Rows of `list` and `split` views:**
