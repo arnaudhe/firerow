@@ -1,0 +1,12 @@
+# Release image: the static binaries built by the release workflow, in
+# dist/<os>/<arch>/firerow, copied for each platform (no compilation here).
+FROM gcr.io/distroless/static-debian12:nonroot
+ARG TARGETPLATFORM
+COPY dist/${TARGETPLATFORM}/firerow /usr/local/bin/firerow
+COPY --chown=nonroot:nonroot dist/data /data
+WORKDIR /data
+ENV FIREROW_HOST=0.0.0.0 FIREROW_PORT=8080
+EXPOSE 8080
+VOLUME /data
+ENTRYPOINT ["/usr/local/bin/firerow"]
+CMD ["/data/firerow.yaml"]

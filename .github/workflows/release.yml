@@ -1,0 +1,100 @@
+# On a published GitHub release: static Linux binaries (amd64, arm64) attached
+# to the release, and a multi-platform image on the GitHub container registry
+# (ghcr.io/<owner>/<repo>:<version>, :<major>.<minor>, :latest).
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write   # attach the binaries to the release
+  packages: write   # push the image
+
+jobs:
+  binaries:
+    name: Binary (${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Install musl (static binaries, with the bundled SQLite)
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Check the binary runs
+        run: target/${{ matrix.target }}/release/firerow --help
+      - name: Package
+        id: package
+        run: |
+          # A stable name, so that .../releases/latest/download/<name>.tar.gz works.
+          name="firerow-linux-${{ matrix.arch }}"
+          mkdir -p "pkg/$name"
+          cp "target/${{ matrix.target }}/release/firerow" README.md "pkg/$name/"
+          cp -r examples "pkg/$name/"
+          tar -czf "$name.tar.gz" -C pkg "$name"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" "${{ steps.package.outputs.name }}.tar.gz" "${{ steps.package.outputs.name }}.tar.gz.sha256" --clobber
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firerow-linux-${{ matrix.arch }}
+          path: target/${{ matrix.target }}/release/firerow
+          if-no-files-found: error
+
+  image:
+    name: Docker image
+    needs: binaries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: firerow-linux-*
+          path: artifacts
+      - name: Lay out the binaries per platform
+        run: |
+          for arch in amd64 arm64; do
+            mkdir -p "dist/linux/$arch"
+            install -m 755 "artifacts/firerow-linux-$arch/firerow" "dist/linux/$arch/firerow"
+          done
+          mkdir -p dist/data
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ !github.event.release.prerelease }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: .github/Dockerfile.release
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

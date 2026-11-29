@@ -7,6 +7,11 @@ A <b>self-hosted web app for SQLite data</b>, entirely <b>described in one YAML 
 schema, relations, computed fields, views, users and look.
 </p>
 
+<p align="center">
+<a href="https://github.com/arnaudhe/firerow/actions/workflows/ci.yml"><img src="https://github.com/arnaudhe/firerow/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+<a href="https://github.com/arnaudhe/firerow/releases"><img src="https://img.shields.io/github/v/release/arnaudhe/firerow" alt="Release"></a>
+</p>
+
 ![Columns view](docs/screenshots/columns.png)
 
 firerow turns a YAML description of your tables into a browsable, editable web
@@ -14,14 +19,15 @@ interface backed by SQLite. It shines with hierarchical and related data
 (venues › events, people › children, sites › roles › users…), and runs as a
 single Rust binary — styles, scripts and icon included.
 
-- **Schema in YAML**: string, number, date, datetime, enum, url and relation
-  fields; parent / child hierarchies, recursive tables; tables and columns are
-  created at startup.
-- **Computed fields**: format strings, formulas, lookups into linked rows,
-  counts and sums — all computed in SQL, so you can sort, filter and group on
-  them.
+- **Schema in YAML**: string, number, date, datetime, enum, url, bool and
+  relation fields, default values; parent / child hierarchies, recursive
+  tables; tables and columns are created at startup.
+- **Expressions**: computed fields, labels and filters in a small typed
+  language (arithmetic, dates, conditions, lookups into linked rows,
+  aggregates…) checked at startup and computed in SQL, so you can sort, filter
+  and group on them.
 - **Views**: tables with sorting, filtering and grouping, Finder-like columns,
-  list & details (split), trees, kanban boards with drag and drop.
+  list & details (split), trees, kanban boards with drag and drop, checklists.
 - **Records**: details in a modal, create / edit / delete (with a cascade
   preview), link / unlink related rows.
 - **Several apps** in one instance, each with its own tables, views, users,
@@ -29,6 +35,31 @@ single Rust binary — styles, scripts and icon included.
   `retro`, `flat`.
 - **Users** with salted Argon2id password hashes and per-app read or write access.
 - **JSON API** for every table, with bearer tokens.
+
+## Install
+
+**Binaries.** Each [release](https://github.com/arnaudhe/firerow/releases)
+has static Linux binaries for `amd64` and `arm64` (no dependency, SQLite
+included), with the examples:
+
+```bash
+curl -L https://github.com/arnaudhe/firerow/releases/latest/download/firerow-linux-amd64.tar.gz | tar xz
+./firerow-linux-amd64/firerow firerow-linux-amd64/examples/demo.yaml
+```
+
+**Docker.** Images for `amd64` and `arm64` are on the GitHub registry. The
+config (and the database next to it) live in `/data`:
+
+```bash
+docker run -p 8080:8080 -v "$PWD:/data" ghcr.io/arnaudhe/firerow /data/firerow.yaml
+```
+
+The container listens on `0.0.0.0:8080` (`FIREROW_HOST` and `FIREROW_PORT`
+override the config's `server`, everywhere) and runs as a non-root user (uid
+65532): the mounted directory must be writable by it.
+
+**From source**, with Rust (stable): `cargo build --release`, or
+`docker build -t firerow .`.
 
 ## Quick start
 
@@ -466,6 +497,13 @@ scripts/smoke.sh    # quick check of the built binary (--release for the release
 cargo run -- --help
 ```
 
+**Releases.** Publishing a GitHub release (with a tag such as `v0.2.0`) runs
+`.github/workflows/release.yml`: it builds static `amd64` and `arm64`
+binaries on native runners, attaches them to the release
+(`firerow-linux-<arch>.tar.gz` and its `.sha256`), and pushes the image
+`ghcr.io/arnaudhe/firerow` tagged `0.2.0`, `0.2` and `latest` (not for
+pre-releases). Bump `version` in `Cargo.toml` first.
+
 | | |
 |---|---|
 | `src/config.rs` | YAML model; loading in steps: structure, expressions (parsed, then type-checked), validation; paths and links |
@@ -482,6 +520,7 @@ cargo run -- --help
 | `src/lib.rs`, `src/main.rs` | `firerow::open` (config, database, router); the command line |
 | `tests/demo.rs` | end-to-end tests on a fresh copy of the demo, through the router in memory: pages, forms, access rights, origin and redirect checks, board moves, API |
 | `scripts/smoke.sh` | starts the built binary on the demo and checks a few pages and API calls |
+| `.github/workflows/` | CI (format, clippy, tests, smoke test, Docker build) on pushes to `main` and pull requests; release builds (binaries, images) |
 | `scripts/seed/` | `csv2seed.py`, `dir2seed.py`: seed YAML from CSV files or a directory tree |
 
 Every redirect target taken from a request goes through `local_path` (no

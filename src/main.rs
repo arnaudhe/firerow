@@ -13,6 +13,9 @@ async fn main() -> Result<()> {
             println!("usage: firerow [CONFIG.yaml]     serve the app (default: firerow.yaml)");
             println!("       firerow hash-password     hash a password for the 'users' section");
             println!("       firerow new-token         create an API token (and its digest for the config)");
+            println!();
+            println!("environment: FIREROW_HOST, FIREROW_PORT override `server` in the config");
+            println!("             (e.g. FIREROW_HOST=0.0.0.0 in a container)");
             return Ok(());
         }
         _ => {}
@@ -21,7 +24,13 @@ async fn main() -> Result<()> {
     let (state, router) = firerow::open(&path)?;
     let cfg = &state.cfg;
 
-    let addr = format!("{}:{}", cfg.server.host, cfg.server.port);
+    // The environment wins over the config (containers listen on 0.0.0.0).
+    let host = std::env::var("FIREROW_HOST").unwrap_or_else(|_| cfg.server.host.clone());
+    let port = match std::env::var("FIREROW_PORT") {
+        Ok(p) => p.parse::<u16>().with_context(|| format!("FIREROW_PORT: '{p}' is not a port number"))?,
+        Err(_) => cfg.server.port,
+    };
+    let addr = format!("{host}:{port}");
     println!("firerow: {} → http://{addr}", cfg.database);
     if !cfg.auth_enabled() {
         println!("warning: no users defined, authentication is disabled");
