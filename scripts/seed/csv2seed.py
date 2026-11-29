@@ -7,12 +7,12 @@ The header row gives the field names. Empty cells are left out. Options:
   --id-column COL      use COL as the seed key (`_id`), for later references
   --keep-id            also keep the --id-column as a field (e.g. `year` both as
                        `_id` and as the `year` field), renamed by --rename if given
-  --parent-column COL  use COL as the parent key (`_parent`, an `_id` of the parent table)
   --rename OLD=NEW     rename a column (repeatable), e.g. --rename "Nom=name"
   --skip COL           drop a column (repeatable)
   --delimiter ';'      CSV delimiter (default: auto-detected)
 
-Relation fields refer to other rows by their `_id`: put those keys in the CSV.
+Links refer to other rows by their `_id`: put those keys in a column named
+after the link (or --rename it), e.g. a `site` column holding site keys.
 Several outputs can be concatenated per app by hand, tables in dependency order.
 Each row is written as a JSON object, which is valid YAML.
 """
@@ -29,7 +29,6 @@ def main() -> None:
     p.add_argument("--table", required=True)
     p.add_argument("--id-column")
     p.add_argument("--keep-id", action="store_true")
-    p.add_argument("--parent-column")
     p.add_argument("--rename", action="append", default=[], metavar="OLD=NEW")
     p.add_argument("--skip", action="append", default=[], metavar="COL")
     p.add_argument("--delimiter")
@@ -37,7 +36,7 @@ def main() -> None:
     a = p.parse_args()
 
     renames = dict(r.split("=", 1) for r in a.rename)
-    special = {a.id_column: "_id", a.parent_column: "_parent"}
+    special = {a.id_column: "_id"}
     if a.keep_id and not a.id_column:
         p.error("--keep-id needs --id-column")
 
@@ -65,7 +64,7 @@ def main() -> None:
             if not item:
                 continue
             # Keys first, for readability.
-            ordered = {k: item.pop(k) for k in ("_id", "_parent") if k in item} | item
+            ordered = {k: item.pop(k) for k in ("_id",) if k in item} | item
             out.write(f"    - {json.dumps(ordered, ensure_ascii=False)}\n")
             count += 1
     print(f"{count} rows from {a.csv} (delimiter {delimiter!r})", file=sys.stderr)

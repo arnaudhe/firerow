@@ -180,10 +180,10 @@ async fn pages_show_the_data() {
     assert!(page.contains("Nuits sonores") && !page.contains("Salon de l&#39;agriculture"), "group filter");
     // Labels using linked rows, computed fields, lookups.
     let user = demo.get("/a/org/t/user/1", Some(&admin)).await.body;
-    assert!(user.contains("Administrateur · Halle Tony Garnier"), "display with {{parent.name}}");
+    assert!(user.contains("Administrateur · Halle Tony Garnier"), "display with {{site.name}}");
     let person = demo.get("/a/family/t/person/6", Some(&admin)).await.body;
     assert!(person.contains("Pierre Dupont") && person.contains("Jean Dupont"), "chained lookups");
-    // Expressions: a filter with $now, a computed age from $today.
+    // Expressions: a filter with {now}, a computed age from today.
     let upcoming = demo.get("/a/org/v/upcoming", Some(&admin)).await.body;
     assert!(upcoming.contains("2027-04-28") && !upcoming.contains("Salon du vélo"), "future events only");
     assert!(!upcoming.contains("Fête du fleuve"), "cancelled events left out");
@@ -277,9 +277,9 @@ async fn links_and_cycles() {
     assert!(res.location().contains("error="));
     // Link Léa (8) under Marthe (2), then unlink her: she becomes a root.
     demo.form("/a/family/link/person", Some(&admin), &[("_row", "8"), ("_col", "parent_id"), ("_to", "2")]).await;
-    assert_eq!(demo.row("family", "person", 8).await.unwrap()["parent_id"], 2);
+    assert_eq!(demo.row("family", "person", 8).await.unwrap()["fields"]["parent"], 2);
     demo.form("/a/family/unlink/person/8", Some(&admin), &[("_col", "parent_id")]).await;
-    assert_eq!(demo.row("family", "person", 8).await.unwrap()["parent_id"], Value::Null);
+    assert_eq!(demo.row("family", "person", 8).await.unwrap()["fields"]["parent"], Value::Null);
     // A required relation cannot be unlinked.
     let res = demo.form("/a/org/unlink/event/1", Some(&admin), &[("_col", "year")]).await;
     assert!(res.location().contains("error="));
@@ -341,13 +341,13 @@ async fn api_reads() {
     assert_eq!(list["rows"][0]["label"], "Nuits sonores");
     let page2 = demo.api("GET", "/api/org/event?status=planned&sort=starts_at&limit=2&offset=2", None, Some(BOT)).await;
     assert_eq!(page2.json()["rows"].as_array().unwrap().len(), 1);
-    let children = demo.api("GET", "/api/org/event?parent=1", None, Some(BOT)).await.json();
+    let children = demo.api("GET", "/api/org/event?site=1", None, Some(BOT)).await.json();
     assert_eq!(children["total"], 4);
     let leaves = demo.api("GET", "/api/family/person?kids=0", None, Some(BOT)).await.json();
     assert_eq!(leaves["total"], 5, "filter on a count field");
 
     let event = demo.api("GET", "/api/org/event/4", None, Some(BOT)).await.json();
-    assert_eq!(event["parent_id"], 1);
+    assert_eq!(event["fields"]["site"], 1, "the owner link, as an id");
     assert_eq!(event["fields"]["city"], "Lyon", "lookup");
     assert_eq!(event["fields"]["year"], 2, "relation as id");
 
@@ -364,7 +364,8 @@ async fn api_reads() {
 #[tokio::test]
 async fn api_writes() {
     let demo = Demo::new();
-    let new_event = json!({ "parent_id": 1, "fields": { "title": "API", "year": 2, "status": "planned", "attendees": 120, "days": 2 } });
+    let new_event =
+        json!({ "fields": { "site": 1, "title": "API", "year": 2, "status": "planned", "attendees": 120, "days": 2 } });
     let created = demo.api("POST", "/api/org/event", Some(new_event), Some(BOT)).await;
     assert_eq!(created.status, StatusCode::CREATED);
     let created = created.json();
@@ -377,8 +378,8 @@ async fn api_writes() {
     assert_eq!(patched.json()["fields"]["title"], "API", "other fields kept");
 
     for (body, msg) in [
-        (json!({ "parent_id": 1, "fields": { "title": "x", "year": 2, "status": "bogus" } }), "not one of"),
-        (json!({ "parent_id": 1, "fields": { "title": "x", "per_day": 3 } }), "computed"),
+        (json!({ "fields": { "site": 1, "title": "x", "year": 2, "status": "bogus" } }), "not one of"),
+        (json!({ "fields": { "site": 1, "title": "x", "per_day": 3 } }), "computed"),
         (json!({ "fields": { "nope": 1 } }), "unknown field"),
         (json!({ "nope": 1 }), "invalid JSON body"),
     ] {
@@ -394,7 +395,7 @@ async fn api_writes() {
     assert!(demo.row("org", "event", 9).await.is_none());
 }
 
-/// `$me` is the row of the logged-in user: the same view shows each user
+/// `{me}` is the row of the logged-in user: the same view shows each user
 /// their own rows, request after request.
 #[tokio::test]
 async fn me_is_the_logged_in_user() {
@@ -406,15 +407,16 @@ apps:
     tables:
       member: { fields: { name: string, login: string } }
       task:
+        links:
+          owner: { to: member, reverse: tasks, default: "{me}" }
         fields:
           title: string
-          owner: { type: relation, table: member, default: $me }
-          due: { type: date, default: { add: [$today, 7] } }
+          due: { type: date, default: "{today+7}" }
           state: { type: enum, values: [todo, done], default: todo }
-          late: { compute: { lt: [$due, $today] } }
+          late: { when: { due: { lt: "{today}" } } }
     views:
-      mine: { type: list, table: task, filter: { eq: [$owner, $me] } }
-      late: { type: list, table: task, filter: $late }
+      mine: { type: list, table: task, filter: { owner: "{me}" } }
+      late: { type: list, table: task, filter: { late: true } }
 "#,
         r#"
 work:
@@ -434,13 +436,13 @@ work:
         assert!(page.contains("User task") && !page.contains("Admin task"), "user sees their task only");
     }
     let page = demo.get("/a/work/v/late", Some(&user)).await.body;
-    assert!(page.contains("Admin task") && !page.contains("User task"), "$today");
+    assert!(page.contains("Admin task") && !page.contains("User task"), "{{today}}");
     // A new task starts with the defaults: the user, in a week, to do.
     let in_a_week = (chrono::Local::now().date_naive() + chrono::Duration::days(7)).format("%Y-%m-%d").to_string();
     let page = demo.get("/a/work/v/mine", Some(&user)).await.body;
     let form = &page[page.find("New record").expect("a create form")..];
     assert!(form.contains(&format!(r#"value="{in_a_week}""#)), "due prefilled");
-    assert!(form.contains(r#"<option value="2" selected>Ugo</option>"#), "owner prefilled with $me");
+    assert!(form.contains(r#"<option value="2" selected>Ugo</option>"#), "owner prefilled with {{me}}");
     assert!(form.contains(r#"<option value="todo" selected>"#), "state prefilled");
     let created = demo.api("POST", "/api/work/task", Some(json!({ "fields": { "title": "By API" } })), Some(BOT)).await;
     let created = created.json();

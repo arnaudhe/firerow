@@ -22,10 +22,15 @@ users:
 # The config defines several apps, each with its own isolated tables and views.
 # Tables of app `org` are stored in SQLite as `org_<table>`.
 #
-# Every table gets an implicit `id`. A table with `parent` also gets a
-# `parent_id` pointing to its parent; a table can be its own parent.
-# A field of type `relation` references a row of another table (`table:`).
-# A field of type `enum` (or `select`, `category`) takes one of its `values`.
+# Every table gets an implicit `id`. `links` point to rows of other tables (or
+# the same one); a link has a name seen from each side (`reverse`). An `owner`
+# link makes a composition: the rows belong to their owner (created from it,
+# deleted with it). Computed fields hold a calculation (`sum`, `if`, `value`…);
+# names are written bare in calculations and conditions, and as "{name}" in
+# values and texts.
+variables:                  # for every app, read with "{name}"
+  big_event: 100000         # attendees
+
 apps:
   org:
     title: Organisation
@@ -43,9 +48,9 @@ apps:
           map:                      # computed: not stored, not in forms
             type: url
             label: Map
-            compute: "https://www.openstreetmap.org/search?query={name} {city}"
-          events: { count: event, label: Events }   # number of linked rows (children here)
-          attendance: { sum: event.attendees, label: Attendance }   # sum of a number over them
+            value: "https://www.openstreetmap.org/search?query={name} {city}"
+          nb_events: { count: events, label: Events }        # rows linked to this site (link `events`)
+          attendance: { sum: events.attendees, label: Attendance }
 
       year:                       # standalone table, linked from events
         label: Years
@@ -53,16 +58,17 @@ apps:
         fields:
           year: { type: number, required: true }
           budget: number
-          events: { count: event, label: Events }   # through the `year` relation of events
-          attendance: { sum: event.attendees, label: Attendance }
+          nb_events: { count: events, label: Events }        # through the `year` link of events
+          attendance: { sum: events.attendees, label: Attendance }
 
       event:
         label: Events
-        parent: { table: site, label: Venue }   # an event belongs to a site...
+        links:
+          site: { to: site, owner: true, reverse: events, label: Venue }   # an event belongs to a site...
+          year: { to: year, required: true, reverse: events, reverse_label: Events of the year }   # ...and has a year
         display: "{title}"
         fields:
           title: { type: string, required: true }
-          year: { type: relation, table: year, required: true, reverse: Events of the year }   # ...and is linked to a year
           status:
             type: enum
             required: true
@@ -75,19 +81,27 @@ apps:
           starts_at: { type: datetime, label: Starts at }
           attendees: number
           days: number
-          city: { lookup: parent.city, label: City }   # field of the linked row (type: string, like city)
-          per_day: { type: number, label: Per day, compute: "attendees / days", decimals: 0 }
+          city: { value: "{site.city}", label: City }      # a field of the linked row (keeps its type)
+          per_day: { div: [attendees, days], label: Per day, decimals: 0 }
+          size:                     # a computed enum: badges, checked values
+            type: enum
+            values: [{ value: big, color: purple }, { value: small, color: gray }]
+            if: { attendees: { ge: "{big_event}" } }
+            then: big
+            else: small
 
       role:
         label: Roles
-        parent: site
-        display: "{name} · {parent.name}"   # {link.field}: field of the parent / of a relation ({parent.display}: its label)
+        links:
+          site: { to: site, owner: true, reverse: roles }
+        display: "{name} · {site.name}"   # {link.field}: a field of a linked row ({site.display}: its label)
         fields:
           name: { type: string, required: true }
 
       user:
         label: Users
-        parent: { table: role, label: Role, children: Members }
+        links:
+          role: { to: role, owner: true, reverse: members, label: Role, reverse_label: Members }
         display: "{first_name} {last_name}"
         fields:
           first_name: string
@@ -104,7 +118,7 @@ apps:
         title: Sites › Events
         description: Pick a venue to browse its events.
         type: columns
-        path: [site, event]         # follows the parent link
+        path: [site, events]        # a table, then links seen from it
         fields:                     # shown under each row by default (changeable in the UI)
           site: [city]
           event: [status, category, starts_at, per_day]
@@ -112,28 +126,28 @@ apps:
       years:
         title: Years › Events
         type: columns
-        path: [year, event]         # follows the `year` relation (or explicitly: event.year)
+        path: [year, events]        # the `year` link of events, seen from a year
         fields:
-          year: [events, attendance]
+          year: [nb_events, attendance]
           event: [status, starts_at]
 
       sites_tree:
         title: Sites tree
         type: tree
-        path: [site, event]
+        path: [site, events]
         fields: { event: [status, category] }
 
       staff:
         title: Sites › Roles › Users
         type: columns
-        path: [site, role, user]
+        path: [site, roles, members]
         fields: { user: [access, email] }
 
       venues:
         title: Venues
         type: split             # every row on the left, the selected record on the right
         table: site
-        fields: [city, events, attendance]
+        fields: [city, nb_events, attendance]
         sort: name
 
       members:
@@ -157,7 +171,7 @@ apps:
         title: All events
         type: list
         table: event
-        columns: [display, status, category, parent, city, year, starts_at, attendees, days, per_day]
+        columns: [display, status, category, site, city, year, starts_at, attendees, days, per_day, size]
         sort: starts_at
         desc: true
         group: status             # tabs (a drop-down beyond 7 values)
@@ -167,8 +181,8 @@ apps:
         description: Events still to come, the next one first.
         type: list
         table: event
-        columns: [display, status, parent, starts_at]
-        filter: { and: [{ gt: [$starts_at, $now] }, { ne: [$status, cancelled] }] }   # an expression
+        columns: [display, status, site, starts_at]
+        filter: { starts_at: { gt: "{now}" }, status: { not: cancelled } }   # all must hold
         sort: starts_at
 
       active:
@@ -176,8 +190,8 @@ apps:
         description: Everything not cancelled, year by year.
         type: list
         table: event
-        columns: [display, status, category, starts_at, attendees]   # 'display' / 'parent': only these, in order (no venue here)
-        filter:                   # value, [values], null or { not: ... }
+        columns: [display, status, category, starts_at, attendees]   # with 'display' or the owner link: only these, in order
+        filter:                   # name: test (a value, [values], null, { not: … }, { lt: … })
           status: { not: cancelled }
         sort: starts_at
         group: year
@@ -191,20 +205,18 @@ apps:
     tables:
       person:
         label: People
-        parent:                   # recursive: person / child
-          table: person
-          label: Parent           # name of the link, seen from a person
-          children: Children      # name of the list, seen from the parent
+        links:                    # recursive: a person belongs to a person (a tree)
+          parent: { to: person, owner: true, reverse: children, label: Parent, reverse_label: Children }
         display: "{name}"
         fields:
           name: { type: string, required: true }
           birth: { type: date, label: Birth date }
-          kids: { count: person, label: Children }
-          parent_name: { lookup: parent.name, label: Parent name }
-          grandparent: { lookup: parent.parent_name, label: Grandparent }   # chained lookups (at most 5 levels)
-          age:                      # an expression: days since birth / 365.25, rounded
+          kids: { count: children, label: Children }
+          parent_name: { value: "{parent.name}", label: Parent name }
+          grandparent: { value: "{parent.parent_name}", label: Grandparent }   # chained (at most 5 levels)
+          age:                      # days since birth / 365.25, rounded
             label: Age
-            compute: { round: [{ div: [{ sub: [$today, $birth] }, 365.25] }, 0] }
+            round: [{ div: [{ sub: [today, birth] }, 365.25] }, 0]
 
     views:
       family:
@@ -226,8 +238,7 @@ apps:
         title: Without children
         type: list
         table: person
-        filter:
-          count(person): 0        # number of linked rows (here: children)
+        filter: { kids: 0 }       # a computed field (the number of children)
         sort: birth
 
       genealogy:

@@ -1,20 +1,30 @@
-//! Expressions of computed fields, labels (`display`) and view filters.
+//! Expressions of computed fields, labels, view filters, defaults and
+//! variables, written in YAML.
 //!
-//! An expression is written in YAML: a node is a mapping with a single key,
-//! the keyword, and its arguments (`{ div: [$attendees, $days] }`). A string
-//! starting with `$` reads a value when the expression is computed (a field,
-//! `$parent.name`, `$today`…); everything else is literal (`$$` for a real
-//! `$`). Expressions are parsed and type-checked when the config is loaded,
-//! then translated into SQL, so computed fields can be sorted and filtered
-//! like stored ones.
+//! Three kinds of things, each with its place, so that a name and a literal
+//! text can never be confused:
+//!
+//! - **conditions** (`filter`, `when`, `where`): mappings `name: test`, the
+//!   key is a name, the test holds values (`{ status: done }`,
+//!   `{ due: { lt: "{today}" } }`);
+//! - **calculations** (a computed field's definition): a keyword and its
+//!   operands, which are names or numbers (`{ div: [attendees, days] }`);
+//! - **values** (after a test, `then` / `else`, `value`, `default`,
+//!   `display`): literal, and `"{name}"` reads a name (`"{first} {last}"`).
+//!
+//! A name is a field, a link (followed with dots: `assignee.team`) or a
+//! variable (`today`, `now`, `user`, `me`, or declared in `variables`).
+//! Expressions are parsed and type-checked when the config is loaded, then
+//! translated into SQL, so computed fields can be sorted and filtered like
+//! stored ones.
 
 use std::collections::HashMap;
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{NaiveDate, NaiveDateTime};
-use serde_yaml::Value as Yaml;
+use serde_yaml::{Mapping, Value as Yaml};
 
-use crate::config::{App, EnumValue, Field, FieldType, MAX_DEPTH};
+use crate::config::{App, EnumValue, Field, FieldType, MAX_DEPTH, MAX_LINKS};
 
 /// An expression, as parsed from the config.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -24,13 +34,12 @@ pub enum Expr {
     Bool(bool),
     Number(f64),
     Text(String),
-    /// `$a.b.c`, without the `$`: a field, a path through links, or a value
-    /// of the context (`today`, `now`, `me`).
+    /// A name: a field, a path through links (`project.key`), a variable.
     Ref(String),
-    /// Only as the second argument of `in`.
+    /// The values of an `in` test.
     List(Vec<Expr>),
     Call(Op, Vec<Expr>),
-    /// A text template: literal text and `{path}` references.
+    /// A text made of literal parts and values.
     Format(Vec<Part>),
     /// A computation over the rows linked to this one.
     Agg(Box<Aggregate>),
@@ -39,13 +48,13 @@ pub enum Expr {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Part {
     Text(String),
-    Ref(String),
+    Expr(Expr),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Aggregate {
     pub op: AggOp,
-    /// Linked table, as a path step: `event` or `event.year` (through that relation).
+    /// The link to the rows, by its name seen from this table (`assigned`).
     pub of: String,
     /// The aggregated value, read on each linked row (not for `count`).
     pub value: Option<Expr>,
@@ -70,8 +79,10 @@ pub enum Op {
     Div,
     Mod,
     Round,
+    Year,
+    Month,
+    Day,
     Eq,
-    Ne,
     Lt,
     Le,
     Gt,
@@ -82,11 +93,6 @@ pub enum Op {
     Or,
     Not,
     If,
-    Coalesce,
-    Concat,
-    Year,
-    Month,
-    Day,
     // Set by the type checker in place of `add` / `sub` on dates.
     DateAdd,
     DateSub,
@@ -96,288 +102,204 @@ pub enum Op {
     DatetimeDiff,
 }
 
-/// Keywords written in the config (`format` and the aggregates are parsed apart).
-const OPS: &[(&str, Op)] = &[
-    ("add", Op::Add),
-    ("sub", Op::Sub),
-    ("mul", Op::Mul),
-    ("div", Op::Div),
-    ("mod", Op::Mod),
-    ("round", Op::Round),
-    ("eq", Op::Eq),
-    ("ne", Op::Ne),
-    ("lt", Op::Lt),
-    ("le", Op::Le),
-    ("gt", Op::Gt),
-    ("ge", Op::Ge),
-    ("in", Op::In),
-    ("empty", Op::Empty),
-    ("and", Op::And),
-    ("or", Op::Or),
-    ("not", Op::Not),
-    ("if", Op::If),
-    ("coalesce", Op::Coalesce),
-    ("concat", Op::Concat),
-    ("year", Op::Year),
-    ("month", Op::Month),
-    ("day", Op::Day),
-];
-
-const AGGS: &[(&str, AggOp)] =
-    &[("count", AggOp::Count), ("sum", AggOp::Sum), ("mean", AggOp::Mean), ("min", AggOp::Min), ("max", AggOp::Max)];
-
-/// Every keyword, for error messages and the filter shorthand.
-pub fn is_keyword(k: &str) -> bool {
-    k == "format" || OPS.iter().any(|(n, _)| *n == k) || AGGS.iter().any(|(n, _)| *n == k)
-}
-
-fn keywords() -> String {
-    let mut all: Vec<&str> = OPS.iter().map(|(n, _)| *n).collect();
-    all.push("format");
-    all.extend(AGGS.iter().map(|(n, _)| *n));
-    all.join(", ")
-}
-
 impl Op {
     pub fn name(self) -> &'static str {
         match self {
-            Op::DateAdd | Op::DatetimeAdd => "add",
-            Op::DateSub | Op::DateDiff | Op::DatetimeSub | Op::DatetimeDiff => "sub",
-            op => OPS.iter().find(|(_, o)| *o == op).map_or("?", |(n, _)| n),
-        }
-    }
-
-    /// Accepted numbers of arguments: (min, max).
-    fn arity(self) -> (usize, usize) {
-        match self {
-            Op::Add | Op::Mul | Op::And | Op::Or | Op::Coalesce => (2, usize::MAX),
-            Op::Concat => (1, usize::MAX),
-            Op::Round => (1, 2),
-            Op::Empty | Op::Not | Op::Year | Op::Month | Op::Day => (1, 1),
-            Op::If => (3, 3),
-            _ => (2, 2),
+            Op::Add | Op::DateAdd | Op::DatetimeAdd => "add",
+            Op::Sub | Op::DateSub | Op::DateDiff | Op::DatetimeSub | Op::DatetimeDiff => "sub",
+            Op::Mul => "mul",
+            Op::Div => "div",
+            Op::Mod => "mod",
+            Op::Round => "round",
+            Op::Year => "year",
+            Op::Month => "month",
+            Op::Day => "day",
+            Op::Eq => "a test",
+            Op::Lt => "lt",
+            Op::Le => "le",
+            Op::Gt => "gt",
+            Op::Ge => "ge",
+            Op::In => "a list test",
+            Op::Empty => "null",
+            Op::And => "and",
+            Op::Or => "or",
+            Op::Not => "not",
+            Op::If => "if",
         }
     }
 }
+
+/// Keys of a calculation (in a computed field, a variable or a nested
+/// calculation), with the keys that go with them.
+const CALCS: &[&str] = &[
+    "add", "sub", "mul", "div", "mod", "round", "year", "month", "day", "value", "when", "if", "cases", "count", "sum",
+    "mean", "min", "max",
+];
+const COMPANIONS: &[&str] = &["then", "else", "where"];
+
+/// Whether `k` belongs to a calculation (a computed field's definition).
+pub fn is_calc_key(k: &str) -> bool {
+    CALCS.contains(&k) || COMPANIONS.contains(&k)
+}
+
+/// The variables every app has.
+pub const BUILTINS: &[(&str, &str)] = &[
+    ("today", "the current date"),
+    ("now", "the current date and time"),
+    ("user", "the logged-in account name"),
+    ("me", "the row of the logged-in user"),
+];
 
 // ---------------------------------------------------------------------------
 // Parsing
 
-/// Parses an expression written in YAML.
-pub fn parse(v: &Yaml) -> Result<Expr> {
+fn is_ident(s: &str) -> bool {
+    let mut c = s.chars();
+    matches!(c.next(), Some(f) if f.is_ascii_alphabetic() || f == '_')
+        && c.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// A name, possibly through links: `due`, `assignee.team.name`.
+fn check_path(path: &str) -> Result<()> {
+    if !path.split('.').all(is_ident) {
+        bail!("'{path}' is not a name (letters, digits and '_', links followed with dots)");
+    }
+    Ok(())
+}
+
+fn key(k: &Yaml) -> Result<&str> {
+    k.as_str().ok_or_else(|| anyhow!("keys are names, not {}", serde_yaml::to_string(k).unwrap_or_default().trim()))
+}
+
+/// A value: a literal, or a text reading names with `{name}`. A mapping is a
+/// calculation where those are allowed (`calc`), an error elsewhere.
+fn value(v: &Yaml, calc: bool) -> Result<Expr> {
     Ok(match v {
         Yaml::Null => Expr::Null,
         Yaml::Bool(b) => Expr::Bool(*b),
         Yaml::Number(n) => {
             Expr::Number(n.as_f64().filter(|x| x.is_finite()).ok_or_else(|| anyhow!("invalid number {n}"))?)
         }
-        Yaml::String(s) => parse_string(s)?,
-        Yaml::Sequence(items) => Expr::List(items.iter().map(parse).collect::<Result<_>>()?),
-        Yaml::Mapping(m) => {
-            let mut entries = m.iter();
-            let (Some((k, arg)), None) = (entries.next(), entries.next()) else {
-                if m.contains_key("of") {
-                    bail!(
-                        "{{ of: …, where: … }} is what count, sum, mean, min or max take: {{ count: {{ of: …, where: … }} }}"
-                    );
-                }
-                bail!("an expression is a mapping with a single keyword, e.g. {{ add: [$a, $b] }}");
-            };
-            let Some(k) = k.as_str() else { bail!("a keyword must be text") };
-            parse_call(k, arg).with_context(|| format!("in '{k}'"))?
+        Yaml::String(s) => parse_text(s)?,
+        Yaml::Sequence(items) => {
+            Expr::List(items.iter().map(|i| value(i, false)).collect::<Result<_>>().context("in a list of values")?)
         }
-        Yaml::Tagged(_) => bail!("YAML tags are not expressions"),
+        Yaml::Mapping(m) if calc => parse_calc(m)?,
+        Yaml::Mapping(m) => match (m.len(), m.iter().next()) {
+            // `{today}` without quotes is a YAML mapping.
+            (1, Some((k, Yaml::Null))) => {
+                let k = key(k)?;
+                bail!("write \"{{{k}}}\" with quotes to read '{k}' (without them, YAML reads a mapping)")
+            }
+            _ => bail!("a value cannot be a mapping here (a calculation goes in a computed field or a variable)"),
+        },
+        Yaml::Tagged(_) => bail!("YAML tags are not values"),
     })
 }
 
-fn parse_string(s: &str) -> Result<Expr> {
-    if let Some(rest) = s.strip_prefix("$$") {
-        return Ok(Expr::Text(format!("${rest}")));
-    }
-    match s.strip_prefix('$') {
-        Some(path) => {
-            check_path(path)?;
-            Ok(Expr::Ref(path.to_string()))
-        }
-        None => Ok(Expr::Text(s.to_string())),
-    }
+/// A value where a calculation is also allowed (`then`, `else`, `value`,
+/// `default`, `display`, a variable).
+pub fn parse_value(v: &Yaml) -> Result<Expr> {
+    value(v, true)
 }
 
-fn check_path(path: &str) -> Result<()> {
-    let ok = path.split('.').all(|seg| {
-        let mut c = seg.chars();
-        matches!(c.next(), Some(f) if f.is_ascii_alphabetic() || f == '_')
-            && c.all(|c| c.is_ascii_alphanumeric() || c == '_')
-    });
-    if !ok {
-        bail!("invalid reference '${path}': use $field or $link.field (letters, digits and '_')");
-    }
-    Ok(())
-}
-
-fn parse_call(k: &str, arg: &Yaml) -> Result<Expr> {
-    if k == "format" {
-        let Some(t) = arg.as_str() else { bail!("write format: \"text with {{field}}\"") };
-        return parse_template(t);
-    }
-    if let Some((_, op)) = AGGS.iter().find(|(n, _)| *n == k) {
-        return parse_aggregate(*op, arg);
-    }
-    let Some((_, op)) = OPS.iter().find(|(n, _)| *n == k) else {
-        bail!("unknown keyword (one of {})", keywords());
-    };
-    let args = match arg {
-        Yaml::Sequence(items) => items.iter().map(parse).collect::<Result<Vec<_>>>()?,
-        one => vec![parse(one)?],
-    };
-    let (min, max) = op.arity();
-    if args.len() < min || args.len() > max {
-        let want = match (min, max) {
-            (a, b) if a == b => format!("{a}"),
-            (a, usize::MAX) => format!("at least {a}"),
-            (a, b) => format!("{a} or {b}"),
-        };
-        bail!("takes {want} argument{}, got {}", if max == 1 { "" } else { "s" }, args.len());
-    }
-    if *op == Op::In && !matches!(args[1], Expr::List(_)) {
-        bail!("write {{ in: [$field, [value, value]] }}");
-    }
-    Ok(Expr::Call(*op, args))
-}
-
-fn parse_aggregate(op: AggOp, arg: &Yaml) -> Result<Expr> {
-    let agg = match arg {
-        // `count: event`, `sum: event.attendees` (the last part is the field).
-        Yaml::String(s) if op == AggOp::Count => Aggregate { op, of: s.trim().to_string(), value: None, filter: None },
-        Yaml::String(s) => {
-            let (of, field) =
-                s.trim().rsplit_once('.').ok_or_else(|| anyhow!("write '<table>.<field>' or {{ of: …, value: … }}"))?;
-            Aggregate { op, of: of.to_string(), value: Some(Expr::Ref(field.to_string())), filter: None }
-        }
-        Yaml::Mapping(m) => {
-            let mut agg = Aggregate { op, of: String::new(), value: None, filter: None };
-            for (k, v) in m {
-                match k.as_str() {
-                    Some("of") => agg.of = v.as_str().ok_or_else(|| anyhow!("'of' is a table name"))?.to_string(),
-                    Some("value") if op != AggOp::Count => agg.value = Some(parse(v).context("in 'value'")?),
-                    Some("where") => agg.filter = Some(parse(v).context("in 'where'")?),
-                    _ => bail!(
-                        "unknown key {} (use 'of', {}'where')",
-                        serde_yaml::to_string(k).unwrap_or_default().trim(),
-                        if op == AggOp::Count { "" } else { "'value', " }
-                    ),
-                }
-            }
-            if agg.of.is_empty() {
-                bail!("missing 'of' (the linked table)");
-            }
-            if op != AggOp::Count && agg.value.is_none() {
-                bail!("missing 'value' (what to aggregate)");
-            }
-            agg
-        }
-        _ => bail!("write '<table>' or {{ of: <table>, … }}"),
-    };
-    check_path(&agg.of)?;
-    Ok(Expr::Agg(Box::new(agg)))
-}
-
-/// Parses a text template: literal text and `{path}` references.
-pub fn parse_template(t: &str) -> Result<Expr> {
-    let mut parts = vec![];
+/// A text: literal parts and `{name}` (or `{today+7}`, `{today-horizon}`);
+/// `{{` and `}}` are literal braces. A text that is exactly one `{…}` is that
+/// value, with its type.
+pub fn parse_text(t: &str) -> Result<Expr> {
+    let mut parts: Vec<Part> = vec![];
+    let mut lit = String::new();
     let mut rest = t;
-    while let Some(start) = rest.find('{') {
-        if start > 0 {
-            parts.push(Part::Text(rest[..start].to_string()));
+    while !rest.is_empty() {
+        if let Some(r) = rest.strip_prefix("{{") {
+            lit.push('{');
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix("}}") {
+            lit.push('}');
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix('{') {
+            let Some(end) = r.find('}') else { bail!("unclosed '{{' in \"{t}\" (write {{{{ for a literal brace)") };
+            if !lit.is_empty() {
+                parts.push(Part::Text(std::mem::take(&mut lit)));
+            }
+            parts.push(Part::Expr(read(r[..end].trim()).with_context(|| format!("in \"{t}\""))?));
+            rest = &r[end + 1..];
+        } else if rest.starts_with('}') {
+            bail!("unexpected '}}' in \"{t}\" (write }}}} for a literal brace)");
+        } else {
+            let c = rest.chars().next().unwrap();
+            lit.push(c);
+            rest = &rest[c.len_utf8()..];
         }
-        let Some(end) = rest[start..].find('}') else { bail!("unclosed '{{' in \"{t}\"") };
-        let path = rest[start + 1..start + end].trim();
-        check_path(path).with_context(|| format!("in \"{t}\""))?;
-        parts.push(Part::Ref(path.to_string()));
-        rest = &rest[start + end + 1..];
     }
-    if !rest.is_empty() {
-        parts.push(Part::Text(rest.to_string()));
+    if !lit.is_empty() {
+        parts.push(Part::Text(lit));
     }
-    Ok(Expr::Format(parts))
+    Ok(match parts.len() {
+        0 => Expr::Text(String::new()),
+        1 => match parts.pop().unwrap() {
+            Part::Text(t) => Expr::Text(t),
+            Part::Expr(e) => e,
+        },
+        _ => Expr::Format(parts),
+    })
 }
 
-/// The one-operator formulas of earlier configs: `a`, `a op b` with op in `+ - * /`.
-pub fn parse_formula(f: &str) -> Result<Expr> {
-    let operand = |s: &str| -> Result<Expr> {
-        let s = s.trim();
-        if let Ok(n) = s.parse::<f64>() {
-            Ok(Expr::Number(n))
-        } else if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            Ok(Expr::Ref(s.to_string()))
-        } else {
-            bail!("invalid operand '{s}' in \"{f}\" (or write an expression: {{ add: [$a, $b] }})")
+/// The inside of `{…}`: a name, or a name plus or minus a number or a name.
+fn read(inner: &str) -> Result<Expr> {
+    let op = inner.char_indices().skip(1).find(|(_, c)| *c == '+' || *c == '-');
+    let Some((i, c)) = op else {
+        check_path(inner)?;
+        return Ok(Expr::Ref(inner.to_string()));
+    };
+    let (left, right) = (inner[..i].trim(), inner[i + 1..].trim());
+    check_path(left)?;
+    let right = match right.parse::<f64>() {
+        Ok(n) if n.is_finite() => Expr::Number(n),
+        _ => {
+            check_path(right).map_err(|_| anyhow!("write {{name+number}} or {{name+name}}, e.g. {{today+7}}"))?;
+            Expr::Ref(right.to_string())
         }
     };
-    let e = f.trim();
-    // The operator is the first + - * / after the first character (so that "-1 * x" keeps its sign).
-    match e.char_indices().skip(1).find(|(_, c)| "+-*/".contains(*c)) {
-        None => operand(e),
-        Some((i, c)) => {
-            let op = match c {
-                '+' => Op::Add,
-                '-' => Op::Sub,
-                '*' => Op::Mul,
-                _ => Op::Div,
-            };
-            Ok(Expr::Call(op, vec![operand(&e[..i])?, operand(&e[i + 1..])?]))
-        }
-    }
+    Ok(Expr::Call(if c == '+' { Op::Add } else { Op::Sub }, vec![Expr::Ref(left.to_string()), right]))
 }
 
-/// Parses a view filter: an expression, or the shorthand mapping
-/// `{ field: value, … }` (all conditions must hold):
-/// a value, a list of values, `null` (empty), `{ not: … }`, or
-/// `{ lt: … }` and the other comparisons; `count(<table>)` as a field
-/// counts linked rows. A single key that is a keyword, and not a field
-/// (`is_field`), is an expression.
-pub fn parse_filter(v: &Yaml, is_field: impl Fn(&str) -> bool) -> Result<Expr> {
-    let Yaml::Mapping(m) = v else { return parse(v) };
-    if m.len() == 1
-        && let Some(k) = m.keys().next().and_then(Yaml::as_str)
-        && is_keyword(k)
-        && !is_field(k)
-    {
-        return parse(v);
-    }
+/// A condition: a mapping of `name: test` (all must hold), with `or` (a
+/// list of conditions) and `not` (a condition) as keys.
+pub fn parse_cond(v: &Yaml) -> Result<Expr> {
+    let Yaml::Mapping(m) = v else {
+        bail!("a condition is a mapping {{ name: test }}, e.g. {{ status: done }} or {{ late: true }}")
+    };
     let mut all = vec![];
-    for (k, cond) in m {
-        let Some(k) = k.as_str() else { bail!("filter keys are field names") };
-        let subject = match k.strip_prefix("count(").and_then(|r| r.strip_suffix(')')) {
-            Some(of) => {
-                check_path(of.trim())?;
-                Expr::Agg(Box::new(Aggregate {
-                    op: AggOp::Count,
-                    of: of.trim().to_string(),
-                    value: None,
-                    filter: None,
-                }))
+    for (k, test) in m {
+        let k = key(k)?;
+        all.push(match k {
+            "or" => {
+                let Yaml::Sequence(items) = test else { bail!("write or: [{{ … }}, {{ … }}]") };
+                Expr::Call(Op::Or, items.iter().map(parse_cond).collect::<Result<_>>().context("in 'or'")?)
             }
-            None => {
-                check_path(k).with_context(|| format!("filter key '{k}'"))?;
-                Expr::Ref(k.to_string())
+            "not" => Expr::Call(Op::Not, vec![parse_cond(test).context("in 'not'")?]),
+            name => {
+                check_path(name)?;
+                test_of(Expr::Ref(name.to_string()), test).with_context(|| format!("in the test of '{name}'"))?
             }
-        };
-        all.push(shorthand(subject, cond).with_context(|| format!("filter on '{k}'"))?);
+        });
     }
     Ok(match all.len() {
-        0 => Expr::Bool(true),
+        0 => bail!("an empty condition"),
         1 => all.pop().unwrap(),
         _ => Expr::Call(Op::And, all),
     })
 }
 
-fn shorthand(subject: Expr, cond: &Yaml) -> Result<Expr> {
+/// The test of a name in a condition.
+fn test_of(subject: Expr, test: &Yaml) -> Result<Expr> {
     let empty = |e: Expr| Expr::Call(Op::Empty, vec![e]);
+    // A value, a list of values, or null.
     let is = |values: &Yaml| -> Result<Expr> {
         let values = match values {
-            Yaml::Sequence(v) => v.iter().map(parse).collect::<Result<Vec<_>>>()?,
-            v => vec![parse(v)?],
+            Yaml::Sequence(v) => v.iter().map(|x| value(x, false)).collect::<Result<Vec<_>>>()?,
+            v => vec![value(v, false)?],
         };
         let has_null = values.contains(&Expr::Null);
         let values: Vec<Expr> = values.into_iter().filter(|v| *v != Expr::Null).collect();
@@ -392,28 +314,197 @@ fn shorthand(subject: Expr, cond: &Yaml) -> Result<Expr> {
             (None, _) => empty(subject.clone()),
         })
     };
-    if let Yaml::Mapping(m) = cond
-        && m.len() == 1
-        && let Some((Some(k), v)) = m.iter().next().map(|(k, v)| (k.as_str(), v))
-    {
-        return match k {
+    let Yaml::Mapping(m) = test else { return is(test) };
+    let mut all = vec![];
+    for (op, v) in m {
+        all.push(match key(op)? {
             // `{ not: x }` keeps the empty values too (they are not x).
             "not" => {
                 let not = Expr::Call(Op::Not, vec![is(v)?]);
-                Ok(match v {
+                match v {
                     Yaml::Null => not,
                     Yaml::Sequence(s) if s.contains(&Yaml::Null) => not,
-                    _ => Expr::Call(Op::Or, vec![empty(subject), not]),
-                })
+                    _ => Expr::Call(Op::Or, vec![empty(subject.clone()), not]),
+                }
             }
-            "eq" | "ne" | "lt" | "le" | "gt" | "ge" => {
-                let op = OPS.iter().find(|(n, _)| *n == k).unwrap().1;
-                Ok(Expr::Call(op, vec![subject, parse(v)?]))
+            o @ ("lt" | "le" | "gt" | "ge") => {
+                let op = match o {
+                    "lt" => Op::Lt,
+                    "le" => Op::Le,
+                    "gt" => Op::Gt,
+                    _ => Op::Ge,
+                };
+                Expr::Call(op, vec![subject.clone(), value(v, false)?])
             }
-            _ => bail!("write a value, a list, null, {{ not: … }} or {{ lt: … }} (and le, gt, ge, eq, ne)"),
-        };
+            o => bail!(
+                "unknown test '{o}': write a value, a list, null, {{ not: … }}, or {{ lt: … }} (le, gt, ge); \
+                 for a mapping value, quote it"
+            ),
+        });
     }
-    is(cond)
+    Ok(match all.len() {
+        0 => bail!("an empty test"),
+        1 => all.pop().unwrap(),
+        _ => Expr::Call(Op::And, all),
+    })
+}
+
+/// An operand of a calculation: a name, a number, a date (starts with a
+/// digit), a `"{…}"` value or a nested calculation.
+fn operand(v: &Yaml) -> Result<Expr> {
+    match v {
+        Yaml::String(s) if s.starts_with('{') => parse_text(s),
+        Yaml::String(s) if s.starts_with(|c: char| c.is_ascii_digit()) => Ok(Expr::Text(s.clone())),
+        Yaml::String(s) => {
+            check_path(s)?;
+            Ok(Expr::Ref(s.clone()))
+        }
+        Yaml::Number(_) => value(v, false),
+        Yaml::Mapping(m) => parse_calc(m),
+        _ => bail!("an operand is a name, a number or a calculation"),
+    }
+}
+
+fn operands(v: &Yaml, min: usize, max: usize) -> Result<Vec<Expr>> {
+    let items: Vec<Expr> = match v {
+        Yaml::Sequence(s) => s.iter().map(operand).collect::<Result<_>>()?,
+        one => vec![operand(one)?],
+    };
+    if items.len() < min || items.len() > max {
+        let want = match (min, max) {
+            (a, b) if a == b => format!("{a}"),
+            (a, usize::MAX) => format!("at least {a}"),
+            (a, b) => format!("{a} or {b}"),
+        };
+        bail!("takes {want} operand{}, got {}", if max == 1 { "" } else { "s" }, items.len());
+    }
+    Ok(items)
+}
+
+/// A calculation: one keyword (`add`, `if`, `sum`…) with the keys that go
+/// with it (`then`, `else`, `where`).
+pub fn parse_calc(m: &Mapping) -> Result<Expr> {
+    let mut main: Option<(&str, &Yaml)> = None;
+    let mut with: HashMap<&str, &Yaml> = HashMap::new();
+    for (k, v) in m {
+        let k = key(k)?;
+        if CALCS.contains(&k) {
+            if let Some((other, _)) = main {
+                bail!("'{other}' and '{k}' in the same calculation: nest one in the other");
+            }
+            main = Some((k, v));
+        } else if COMPANIONS.contains(&k) {
+            with.insert(k, v);
+        } else {
+            bail!("unknown key '{k}' (calculations: {})", CALCS.join(", "));
+        }
+    }
+    let Some((k, v)) = main else { bail!("missing the calculation ({})", CALCS.join(", ")) };
+    let allowed: &[&str] = match k {
+        "if" => &["then", "else"],
+        "cases" => &["else"],
+        "count" | "sum" | "mean" | "min" | "max" => &["where"],
+        _ => &[],
+    };
+    if let Some(extra) = with.keys().find(|w| !allowed.contains(w)) {
+        bail!("'{extra}' does not go with '{k}'");
+    }
+    let need = |w: &str| with.get(w).copied().ok_or_else(|| anyhow!("'{k}' needs '{w}'"));
+    let call = |op, args| Ok(Expr::Call(op, args));
+    (|| -> Result<Expr> {
+        match k {
+            "add" => call(Op::Add, operands(v, 2, usize::MAX)?),
+            "mul" => call(Op::Mul, operands(v, 2, usize::MAX)?),
+            "sub" => call(Op::Sub, operands(v, 2, 2)?),
+            "div" => call(Op::Div, operands(v, 2, 2)?),
+            "mod" => call(Op::Mod, operands(v, 2, 2)?),
+            "round" => call(Op::Round, operands(v, 1, 2)?),
+            "year" => call(Op::Year, operands(v, 1, 1)?),
+            "month" => call(Op::Month, operands(v, 1, 1)?),
+            "day" => call(Op::Day, operands(v, 1, 1)?),
+            "value" => parse_value(v),
+            "when" => parse_cond(v),
+            "if" => call(
+                Op::If,
+                vec![
+                    parse_cond(v)?,
+                    parse_value(need("then")?).context("in 'then'")?,
+                    parse_value(need("else")?).context("in 'else'")?,
+                ],
+            ),
+            "cases" => {
+                let Yaml::Sequence(cases) = v else { bail!("write cases: [{{ when: …, then: … }}, …]") };
+                let mut e = parse_value(need("else")?).context("in 'else'")?;
+                for (i, c) in cases.iter().enumerate().rev() {
+                    let ctx = || format!("in case {}", i + 1);
+                    let Yaml::Mapping(c) = c else { bail!("{}: write {{ when: …, then: … }}", ctx()) };
+                    let (Some(w), Some(t), 2) = (c.get("when"), c.get("then"), c.len()) else {
+                        bail!("{}: write {{ when: …, then: … }}", ctx())
+                    };
+                    e = Expr::Call(
+                        Op::If,
+                        vec![parse_cond(w).with_context(ctx)?, parse_value(t).with_context(ctx)?, e],
+                    );
+                }
+                Ok(e)
+            }
+            agg => {
+                let op = match agg {
+                    "count" => AggOp::Count,
+                    "sum" => AggOp::Sum,
+                    "mean" => AggOp::Mean,
+                    "min" => AggOp::Min,
+                    _ => AggOp::Max,
+                };
+                let Some(path) = v.as_str() else { bail!("write {agg}: <link> or {agg}: <link>.<field>") };
+                check_path(path)?;
+                let (of, value) = match (op, path.split_once('.')) {
+                    (AggOp::Count, None) => (path, None),
+                    (AggOp::Count, Some(_)) => bail!("write count: <link> (the rows are counted, not a field)"),
+                    (_, Some((of, field))) => (of, Some(Expr::Ref(field.to_string()))),
+                    (_, None) => bail!("write {agg}: <link>.<field>, e.g. {agg}: events.attendees"),
+                };
+                let filter = with.get("where").map(|w| parse_cond(w).context("in 'where'")).transpose()?;
+                Ok(Expr::Agg(Box::new(Aggregate { op, of: of.to_string(), value, filter })))
+            }
+        }
+    })()
+    .with_context(|| format!("in '{k}'"))
+}
+
+/// Replaces the variables of `vars` in `e` by their (already resolved)
+/// expressions. Builtins (`today`, `me`…) stay references.
+pub fn inline_vars(e: &mut Expr, vars: &indexmap::IndexMap<String, Expr>) -> Result<()> {
+    match e {
+        Expr::Ref(p) => {
+            let (first, rest) = p.split_once('.').map_or((p.as_str(), None), |(f, r)| (f, Some(r)));
+            if let Some(v) = vars.get(first) {
+                if let Some(rest) = rest {
+                    bail!("the variable '{first}' has no '{rest}'");
+                }
+                *e = v.clone();
+            }
+        }
+        Expr::List(items) | Expr::Call(_, items) => {
+            for i in items {
+                inline_vars(i, vars)?;
+            }
+        }
+        Expr::Format(parts) => {
+            for p in parts {
+                if let Part::Expr(x) = p {
+                    inline_vars(x, vars)?;
+                }
+            }
+        }
+        Expr::Agg(a) => {
+            for x in a.value.iter_mut().chain(a.filter.iter_mut()) {
+                inline_vars(x, vars)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -435,14 +526,23 @@ pub enum Type {
 impl Type {
     fn of_field(f: &Field) -> Type {
         match f.kind {
+            FieldType::Enum => Type::Enum(f.values.clone().unwrap_or_default()),
+            FieldType::Relation => Type::Relation(f.table.clone().unwrap_or_default()),
+            k => Type::of_kind(k),
+        }
+    }
+
+    /// The type of a kind of field without values or target.
+    fn of_kind(k: FieldType) -> Type {
+        match k {
             FieldType::Number => Type::Number,
             FieldType::String => Type::Text,
             FieldType::Url => Type::Url,
             FieldType::Date => Type::Date,
             FieldType::Datetime => Type::Datetime,
             FieldType::Bool => Type::Bool,
-            FieldType::Enum => Type::Enum(f.values.clone().unwrap_or_default()),
-            FieldType::Relation => Type::Relation(f.table.clone().unwrap_or_default()),
+            FieldType::Enum => Type::Enum(vec![]),
+            FieldType::Relation => Type::Relation(String::new()),
         }
     }
 
@@ -492,50 +592,59 @@ enum Leaf {
     Field(String),
     Id,
     Display,
-    /// A link itself (`$parent`, `$project`): the id of the linked row.
+    /// A link itself (`project`): the id of the linked row.
     Link {
         col: String,
         target: String,
     },
     Today,
     Now,
+    User,
     Me,
 }
 
-/// A resolved reference: the links to follow (column, target table), then the leaf.
+/// A resolved reference: from the row of the logged-in user (`me.team`) or
+/// not, the links to follow (column, target table), then the leaf.
 struct Resolved {
+    from_me: bool,
     hops: Vec<(String, String)>,
     table: String,
     leaf: Leaf,
 }
 
-/// Follows a reference from `table`.
+/// Follows a name from `table`.
 fn resolve(app: &App, table: &str, path: &str) -> Result<Resolved> {
     let segs: Vec<&str> = path.split('.').collect();
-    if segs.len() == 1 {
-        match segs[0] {
-            "today" => return Ok(Resolved { hops: vec![], table: table.into(), leaf: Leaf::Today }),
-            "now" => return Ok(Resolved { hops: vec![], table: table.into(), leaf: Leaf::Now }),
-            "me" => return Ok(Resolved { hops: vec![], table: table.into(), leaf: Leaf::Me }),
-            _ => {}
+    let builtin = |leaf| Ok(Resolved { from_me: false, hops: vec![], table: table.into(), leaf });
+    match segs.as_slice() {
+        ["today"] => return builtin(Leaf::Today),
+        ["now"] => return builtin(Leaf::Now),
+        ["user"] => return builtin(Leaf::User),
+        ["me"] => return builtin(Leaf::Me),
+        ["today" | "now" | "user", ..] => bail!("'{}' has no '{}'", segs[0], segs[1..].join(".")),
+        ["me", rest @ ..] => {
+            let Some((me_table, _)) = &app.me_link else { bail!("{}", ME_NEEDED) };
+            let mut r = resolve(app, me_table, &rest.join("."))?;
+            r.from_me = true;
+            return Ok(r);
         }
+        _ => {}
     }
-    if segs.len() > MAX_DEPTH + 1 {
-        bail!("'${path}' follows too many links (at most {MAX_DEPTH})");
+    if segs.len() > MAX_LINKS + 1 {
+        bail!("'{path}' follows too many links (at most {MAX_LINKS})");
     }
     let mut hops = vec![];
     let mut cur = table.to_string();
     for (i, seg) in segs.iter().enumerate() {
         let last = i + 1 == segs.len();
         let t = &app.tables[&cur];
-        let is_field = t.fields.contains_key(*seg);
         let link = link_of(app, &cur, seg);
         if !last {
             let Some((col, target)) = link else {
-                if *seg == "parent" && t.parent.is_none() {
-                    bail!("'{cur}' has no parent (in '${path}')");
+                if let Some((child, _)) = app.reverse_link(&cur, seg) {
+                    bail!("'{seg}' leads to several rows of '{child}' (in '{path}'): use count, sum, min, max or mean");
                 }
-                bail!("'{seg}' is not a link of '{cur}' (in '${path}'): {}", link_hint(app, &cur));
+                bail!("'{seg}' is not a link of '{cur}' (in '{path}'): {}", link_hint(app, &cur));
             };
             hops.push((col, target.clone()));
             cur = target;
@@ -544,43 +653,52 @@ fn resolve(app: &App, table: &str, path: &str) -> Result<Resolved> {
         let leaf = match *seg {
             "id" => Leaf::Id,
             "display" => Leaf::Display,
-            _ if is_field && t.fields[*seg].table.is_none() => Leaf::Field(seg.to_string()),
+            _ if t.fields.get(*seg).is_some_and(|f| f.table.is_none()) => Leaf::Field(seg.to_string()),
             _ => match link {
                 Some((col, target)) => Leaf::Link { col, target },
-                None => bail!("unknown field '{seg}' in table '{cur}' (in '${path}')"),
+                None if app.reverse_link(&cur, seg).is_some() => {
+                    bail!("'{seg}' leads to several rows (in '{path}'): use count, sum, min, max or mean")
+                }
+                None => bail!("unknown name '{seg}' in table '{cur}' (in '{path}'): {}", names_hint(app, &cur)),
             },
         };
-        return Ok(Resolved { hops, table: cur, leaf });
+        return Ok(Resolved { from_me: false, hops, table: cur, leaf });
     }
     unreachable!()
 }
 
-/// `(column, target)` when `seg` is a link of `table`: a stored relation
-/// field, `parent`, or the parent table's name (unless a field has that name).
+const ME_NEEDED: &str = "'me' needs 'me: <table>.<field>' on the app (the row of the logged-in user)";
+
+/// `(column, target)` when `seg` is a link of `table`: a relation (stored
+/// in a column of its name) or the owner link (stored in `parent_id`).
 fn link_of(app: &App, table: &str, seg: &str) -> Option<(String, String)> {
     let t = &app.tables[table];
     match t.fields.get(seg) {
         Some(f) if !f.is_computed() && f.table.is_some() => Some((seg.to_string(), f.table.clone().unwrap())),
         Some(_) => None,
-        None => match &t.parent {
-            Some(p) if seg == "parent" || seg == p => Some(("parent_id".into(), p.clone())),
-            _ => None,
-        },
+        None if t.owner.as_deref() == Some(seg) => Some(("parent_id".into(), t.parent.clone().unwrap())),
+        None => None,
     }
 }
 
 fn link_hint(app: &App, table: &str) -> String {
     let t = &app.tables[table];
-    let mut links: Vec<String> = vec![];
-    if t.parent.is_some() {
-        links.push("parent".into());
-    }
+    let mut links: Vec<String> = t.owner.iter().cloned().collect();
     links.extend(t.fields.iter().filter(|(_, f)| f.table.is_some() && !f.is_computed()).map(|(n, _)| n.clone()));
-    if links.is_empty() {
-        format!("'{table}' has no links")
-    } else {
-        format!("links of '{table}': {}", links.join(", "))
-    }
+    if links.is_empty() { format!("'{table}' has no links") } else { format!("its links: {}", links.join(", ")) }
+}
+
+fn names_hint(app: &App, table: &str) -> String {
+    let t = &app.tables[table];
+    let mut names: Vec<String> = t.owner.iter().cloned().collect();
+    names.extend(t.fields.keys().cloned());
+    format!("its fields and links: {}", names.join(", "))
+}
+
+/// Whether `s` is a name `table` knows (a field, a link, a variable): a
+/// literal text equal to it is most likely a forgotten `{…}`.
+fn is_name(app: &App, table: &str, s: &str) -> bool {
+    resolve(app, table, s).is_ok() || app.vars.contains_key(s)
 }
 
 /// Type-checks the expressions of an app. Computed fields may use each
@@ -616,9 +734,16 @@ impl<'a> Checker<'a> {
         self.stack.push((name.clone(), vec![]));
         let f = &self.app.tables[table].fields[field];
         let mut e = f.expr.clone().unwrap_or_default();
-        let result = self.check(&mut e, table);
+        let result = match declared(f)? {
+            // A declared type guides the literals (the values of an enum).
+            Some(ty) => self.check_as(&mut e, &ty, table).map(|_| ty),
+            None => self.check(&mut e, table),
+        };
         let (_, below) = self.stack.pop().unwrap();
-        let ty = self.declared(f, result?)?;
+        let ty = result?;
+        if let Type::Relation(_) = ty {
+            bail!("a computed field cannot be a link (use \"{{<link>.display}}\" for the label of a linked row)");
+        }
         // Each computed field is an inlined expression or a nested subquery.
         let chain: Vec<String> = std::iter::once(name).chain(below).collect();
         if chain.len() > MAX_DEPTH {
@@ -642,24 +767,6 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// A computed field's declared `type`, if any, must match its expression.
-    fn declared(&self, f: &Field, ty: Type) -> Result<Type> {
-        Ok(match (f.declared, &ty) {
-            (None, Type::Relation(_)) | (Some(FieldType::Relation), _) => {
-                bail!("a computed field cannot be a link (use '$<link>.display' for the label of a linked row)")
-            }
-            (None, _) => ty,
-            (Some(FieldType::Url), t) if t.is_text() => Type::Url,
-            (Some(FieldType::String), t) if t.is_text() => Type::Text,
-            (Some(k), t) if t.field_type() == k => ty,
-            (Some(k), t) => bail!(
-                "declared as {}, but the expression gives {}",
-                serde_yaml::to_string(&k).unwrap_or_default().trim(),
-                t.describe()
-            ),
-        })
-    }
-
     fn field_type(&mut self, table: &str, field: &str) -> Result<Type> {
         let f = &self.app.tables[table].fields[field];
         if !f.is_computed() {
@@ -673,75 +780,136 @@ impl<'a> Checker<'a> {
         Ok(match r.leaf {
             Leaf::Field(f) => self.field_type(&r.table, &f)?,
             Leaf::Id => Type::Number,
-            Leaf::Display => Type::Text,
+            Leaf::Display | Leaf::User => Type::Text,
             Leaf::Link { target, .. } => Type::Relation(target),
             Leaf::Today => Type::Date,
             Leaf::Now => Type::Datetime,
             Leaf::Me => match &self.app.me_link {
                 Some((t, _)) => Type::Relation(t.clone()),
-                None => bail!("'$me' needs 'me: <table>.<field>' on the app (the row of the logged-in user)"),
+                None => bail!("{}", ME_NEEDED),
             },
         })
     }
 
-    /// Checks the default value of the stored field `f` of `table`: an
-    /// expression without fields (the row does not exist yet) of the
-    /// field's type; a literal is also checked like a submitted value.
+    /// Checks the default value of the stored field `f` of `table`: no
+    /// field of the row (it does not exist yet), the field's type; a literal
+    /// is also checked like a submitted value.
     pub fn default_value(&mut self, e: &mut Expr, table: &str, f: &Field) -> Result<()> {
         if let Some(r) = row_reference(e) {
-            bail!("a default cannot read {r}: the row does not exist yet (use values, $today, $now or $me)");
+            bail!("a default cannot read {r}: the row does not exist yet (use values and variables: today, now, me…)");
         }
         let ty = Type::of_field(f);
         if is_literal(e) {
-            literal_as(e, &ty)?;
+            self.lit(e, &ty, table)?;
             let text = match &*e {
                 Expr::Text(t) => t.clone(),
                 Expr::Number(n) => number_text(*n),
+                Expr::Bool(b) => b.to_string(),
                 _ => String::new(),
             };
             crate::db::parse_value(f.kind, &text).map_err(|m| anyhow!("'{text}': {m}"))?;
             return Ok(());
         }
-        self.expect(e, &ty, table)
+        self.check_as(e, &ty, table)
+    }
+
+    /// Checks a variable's value (no field: there is no row).
+    pub fn variable(&mut self, e: &mut Expr, table: &str) -> Result<Type> {
+        if let Some(r) = row_reference(e) {
+            bail!("a variable cannot read {r}: there is no row (use values and other variables)");
+        }
+        self.check(e, table)
+    }
+
+    /// A literal text that is also a name is most likely a forgotten `{…}`.
+    fn bare_word(&self, s: &str, table: &str) -> Result<()> {
+        if is_name(self.app, table, s) {
+            bail!("'{s}' is a literal text here; to read '{s}', write \"{{{s}}}\"");
+        }
+        Ok(())
+    }
+
+    /// Converts a literal to `ty`, refusing a bare word that is a name
+    /// (unless it is a value of the expected enum).
+    fn lit(&self, e: &mut Expr, ty: &Type, table: &str) -> Result<()> {
+        if let Expr::Text(s) = &*e {
+            let enum_value = matches!(ty, Type::Enum(v) if enum_values(v).contains(&s.as_str()));
+            if !enum_value {
+                self.bare_word(s, table)?;
+            }
+        }
+        literal_as(e, ty)
     }
 
     /// Type of an expression on a row of `table`. Literals take the type of
     /// what they are compared or combined with, and are checked against it.
     pub fn check(&mut self, e: &mut Expr, table: &str) -> Result<Type> {
         match e {
-            Expr::Null => bail!("'null' is only a filter value: test emptiness with {{ empty: $field }}"),
+            Expr::Null => bail!("'null' is only a test, for an empty value: {{ name: null }}"),
             Expr::Bool(_) => Ok(Type::Bool),
             Expr::Number(_) => Ok(Type::Number),
-            Expr::Text(_) => Ok(Type::Text),
-            Expr::List(_) => bail!("a list is only allowed in {{ in: [$field, [a, b]] }}"),
+            Expr::Text(s) => {
+                self.bare_word(s, table)?;
+                Ok(Type::Text)
+            }
+            Expr::List(_) => bail!("a list of values is only a test: {{ name: [a, b] }}"),
             Expr::Ref(p) => {
                 let p = p.clone();
                 self.ref_type(table, &p)
             }
             Expr::Format(parts) => {
-                for p in parts.iter() {
-                    if let Part::Ref(r) = p {
-                        self.ref_type(table, r)?;
+                for p in parts.iter_mut() {
+                    if let Part::Expr(x) = p {
+                        self.check(x, table)?;
                     }
                 }
                 Ok(Type::Text)
             }
             Expr::Agg(agg) => self.aggregate(agg, table),
             Expr::Call(op, args) => {
-                let name = op.name();
-                self.call(op, args, table).with_context(|| format!("in '{name}'"))
+                // Name the tested name (`in the test of 'status'`); `and` adds nothing.
+                let ctx = match (*op, args.first()) {
+                    (Op::Eq | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::In | Op::Empty, Some(Expr::Ref(n))) => {
+                        Some(format!("in the test of '{n}'"))
+                    }
+                    (Op::And, _) => None,
+                    (op, _) => Some(format!("in '{}'", op.name())),
+                };
+                let r = self.call(op, args, table);
+                match ctx {
+                    Some(c) => r.context(c),
+                    None => r,
+                }
             }
         }
     }
 
+    /// Checks `e` against `ty`: a literal is converted to it, the branches
+    /// of `if` are checked against it (so literal values fit an enum).
+    fn check_as(&mut self, e: &mut Expr, ty: &Type, table: &str) -> Result<()> {
+        if let Expr::Call(Op::If, args) = e {
+            self.condition(&mut args[0], table).context("in 'if'")?;
+            self.check_as(&mut args[1], ty, table).context("in 'then'")?;
+            return self.check_as(&mut args[2], ty, table).context("in 'else'");
+        }
+        self.expect(e, ty, table)
+    }
+
     fn aggregate(&mut self, agg: &mut Aggregate, table: &str) -> Result<Type> {
-        let steps = self.app.resolve_path(&[table.to_string(), agg.of.clone()])?;
-        let child = steps[1].table.clone();
+        let Some((child, _)) = self.app.reverse_link(table, &agg.of) else {
+            let names = self.app.reverse_names(table);
+            let hint = if names.is_empty() {
+                format!("no link leads to '{table}'")
+            } else {
+                format!("the links that lead to '{table}' are, seen from it: {}", names.join(", "))
+            };
+            bail!("'{}' is not a link to the rows of '{table}' ({hint})", agg.of);
+        };
         if let Some(w) = &mut agg.filter {
             self.condition(w, &child).context("in 'where'")?;
         }
         let Some(v) = &mut agg.value else { return Ok(Type::Number) };
-        let ty = self.check(v, &child).context("in 'value'")?;
+        let ty = self.check(v, &child)?;
         match (agg.op, &ty) {
             (AggOp::Sum | AggOp::Mean, Type::Number) => Ok(Type::Number),
             (AggOp::Sum | AggOp::Mean, t) => bail!("only numbers can be summed or averaged, not {}", t.describe()),
@@ -758,16 +926,11 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Type of an operand: literals keep their own type here.
-    fn infer(&mut self, e: &mut Expr, table: &str) -> Result<Type> {
-        self.check(e, table)
-    }
-
     /// Checks `e` against `ty`; a literal is converted to it (e.g. a text
     /// to a date) or refused.
     fn expect(&mut self, e: &mut Expr, ty: &Type, table: &str) -> Result<()> {
         if is_literal(e) {
-            return literal_as(e, ty);
+            return self.lit(e, ty, table);
         }
         let got = self.check(e, table)?;
         if compatible(&got, ty) {
@@ -777,24 +940,24 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Two operands of the same type (a comparison, the branches of `if`):
-    /// a literal takes the type of the other operand.
+    /// Two operands of the same type (a test, the branches of `if`): a
+    /// literal takes the type of the other operand.
     fn same(&mut self, a: &mut Expr, b: &mut Expr, table: &str) -> Result<Type> {
         match (is_literal(a), is_literal(b)) {
             (false, true) => {
                 let ta = self.check(a, table)?;
-                literal_as(b, &ta)?;
+                self.lit(b, &ta, table)?;
                 Ok(ta)
             }
             (true, false) => {
                 let tb = self.check(b, table)?;
-                literal_as(a, &tb)?;
+                self.lit(a, &tb, table)?;
                 Ok(tb)
             }
             _ => {
-                let ta = self.infer(a, table)?;
+                let ta = self.check(a, table)?;
                 if is_literal(b) {
-                    literal_as(b, &ta)?;
+                    self.lit(b, &ta, table)?;
                     return Ok(ta);
                 }
                 let tb = self.check(b, table)?;
@@ -809,7 +972,13 @@ impl<'a> Checker<'a> {
     fn call(&mut self, op: &mut Op, args: &mut [Expr], table: &str) -> Result<Type> {
         match op {
             Op::Add | Op::Sub => {
-                let ta = self.infer(&mut args[0], table)?;
+                let ta = if is_literal(&args[0]) && matches!(args[0], Expr::Text(_)) {
+                    // A literal date (a text starting with a digit) first.
+                    self.lit(&mut args[0], &Type::Date, table)?;
+                    Type::Date
+                } else {
+                    self.check(&mut args[0], table)?
+                };
                 let date = matches!(ta, Type::Date | Type::Datetime);
                 if *op == Op::Sub && date {
                     // date - number: a date; date - date: a number of days.
@@ -857,11 +1026,11 @@ impl<'a> Checker<'a> {
                 if let Some(d) = args.get(1)
                     && !matches!(d, Expr::Number(n) if n.fract() == 0.0 && *n >= 0.0)
                 {
-                    bail!("the number of decimals must be a whole number, e.g. {{ round: [$x, 2] }}");
+                    bail!("the number of decimals must be a whole number, e.g. {{ round: [ratio, 2] }}");
                 }
                 Ok(Type::Number)
             }
-            Op::Eq | Op::Ne => {
+            Op::Eq => {
                 let (a, b) = args.split_at_mut(1);
                 self.same(&mut a[0], &mut b[0], table)?;
                 Ok(Type::Bool)
@@ -876,23 +1045,17 @@ impl<'a> Checker<'a> {
             }
             Op::In => {
                 let (a, b) = args.split_at_mut(1);
-                if is_literal(&a[0]) {
-                    bail!("the first argument of 'in' is the tested value, e.g. $status");
-                }
                 let t = self.check(&mut a[0], table)?;
-                let Expr::List(items) = &mut b[0] else { unreachable!("checked when parsed") };
+                let Expr::List(items) = &mut b[0] else { unreachable!("built so") };
                 for item in items {
                     if !is_literal(item) {
-                        bail!("the list of 'in' holds values, not expressions");
+                        bail!("a list of values holds values, not \"{{…}}\"");
                     }
-                    literal_as(item, &t)?;
+                    self.lit(item, &t, table)?;
                 }
                 Ok(Type::Bool)
             }
             Op::Empty => {
-                if is_literal(&args[0]) {
-                    bail!("'empty' tests a value such as $field");
-                }
                 self.check(&mut args[0], table)?;
                 Ok(Type::Bool)
             }
@@ -903,30 +1066,13 @@ impl<'a> Checker<'a> {
                 Ok(Type::Bool)
             }
             Op::If => {
-                self.condition(&mut args[0], table).context("the first argument is the condition")?;
+                self.condition(&mut args[0], table)?;
                 let (a, b) = args[1..].split_at_mut(1);
-                self.same(&mut a[0], &mut b[0], table)
-            }
-            Op::Coalesce => {
-                // The type of the first operand that is not a literal.
-                let i = args.iter().position(|a| !is_literal(a)).unwrap_or(0);
-                let t = self.infer(&mut args[i], table)?;
-                for (j, a) in args.iter_mut().enumerate() {
-                    if j != i {
-                        self.expect(a, &t, table)?;
-                    }
-                }
-                Ok(t)
-            }
-            Op::Concat => {
-                for a in args.iter_mut() {
-                    self.infer(a, table)?;
-                }
-                Ok(Type::Text)
+                self.same(&mut a[0], &mut b[0], table).context("'then' and 'else' must have the same type")
             }
             Op::Year | Op::Month | Op::Day => {
                 if is_literal(&args[0]) {
-                    literal_as(&mut args[0], &Type::Date)?;
+                    self.lit(&mut args[0], &Type::Date, table)?;
                 } else {
                     let t = self.check(&mut args[0], table)?;
                     if !matches!(t, Type::Date | Type::Datetime) {
@@ -950,12 +1096,26 @@ impl<'a> Checker<'a> {
     }
 }
 
+/// A computed field's declared type: `type:` (with `values` for an enum).
+fn declared(f: &Field) -> Result<Option<Type>> {
+    Ok(match f.declared {
+        None => None,
+        Some(FieldType::Relation) => bail!("a computed field cannot be a link"),
+        Some(FieldType::Enum) => {
+            Some(Type::Enum(f.values.clone().ok_or_else(|| anyhow!("a computed enum needs its 'values'"))?))
+        }
+        Some(k) => Some(Type::of_kind(k)),
+    })
+}
+
 /// The first reference to the row (a field, a link, an aggregate), if any.
 fn row_reference(e: &Expr) -> Option<String> {
     match e {
-        Expr::Ref(p) if !matches!(p.as_str(), "today" | "now" | "me") => Some(format!("${p}")),
+        Expr::Ref(p) if !BUILTINS.iter().any(|(b, _)| p == b || p.starts_with(&format!("{b}."))) => {
+            Some(format!("'{p}'"))
+        }
         Expr::Format(parts) => parts.iter().find_map(|p| match p {
-            Part::Ref(r) => Some(format!("{{{r}}}")),
+            Part::Expr(x) => row_reference(x),
             Part::Text(_) => None,
         }),
         Expr::Agg(a) => Some(format!("the rows of '{}'", a.of)),
@@ -981,13 +1141,13 @@ fn compatible(a: &Type, b: &Type) -> bool {
 /// Short text of an expression, for error messages.
 fn short(e: &Expr) -> String {
     match e {
-        Expr::Ref(p) => format!("${p}"),
+        Expr::Ref(p) => p.clone(),
         Expr::Text(t) => format!("'{t}'"),
         Expr::Number(n) => number_text(*n),
         Expr::Bool(b) => b.to_string(),
         Expr::Null => "null".into(),
         Expr::Call(op, _) => format!("{{ {}: … }}", op.name()),
-        Expr::Format(_) => "{ format: … }".into(),
+        Expr::Format(_) => "a text".into(),
         Expr::List(_) => "[…]".into(),
         Expr::Agg(a) => format!("{{ {:?}: {} }}", a.op, a.of).to_lowercase(),
     }
@@ -1003,7 +1163,7 @@ fn literal_as(e: &mut Expr, ty: &Type) -> Result<()> {
         Expr::Text(t) => t.clone(),
         Expr::Number(n) => number_text(*n),
         Expr::Bool(b) => b.to_string(),
-        Expr::Null => bail!("'null' is only a filter value: test emptiness with {{ empty: $field }}"),
+        Expr::Null => bail!("'null' is only a test, for an empty value: {{ name: null }}"),
         _ => unreachable!("only literals"),
     };
     let fail = || anyhow!("'{text}' is not {}", ty.describe());
@@ -1053,9 +1213,10 @@ pub fn alias(depth: usize) -> String {
     format!("a{depth}")
 }
 
-/// Generated SQL goes no deeper (labels of recursive tables, e.g.
-/// `{parent.display}`, stop there; computed fields are bounded at load).
-const SQL_DEPTH: usize = 2 * MAX_DEPTH;
+/// Generated SQL goes no deeper: labels of recursive tables (e.g.
+/// `{parent.display}`) stop there. Computed fields are bounded at load, well
+/// below (each one adds at most a few levels: a link, an aggregate).
+const SQL_DEPTH: usize = 4 * MAX_DEPTH;
 
 fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
@@ -1084,7 +1245,6 @@ pub fn sql(app: &App, e: &Expr, table: &str, depth: usize) -> String {
             Op::Mod => format!("({} % {})", sub(&a[0]), sub(&a[1])),
             Op::Round => format!("ROUND({}, {})", sub(&a[0]), a.get(1).map_or("0".into(), sub)),
             Op::Eq => format!("({} = {})", sub(&a[0]), sub(&a[1])),
-            Op::Ne => format!("({} <> {})", sub(&a[0]), sub(&a[1])),
             Op::Lt => format!("({} < {})", sub(&a[0]), sub(&a[1])),
             Op::Le => format!("({} <= {})", sub(&a[0]), sub(&a[1])),
             Op::Gt => format!("({} > {})", sub(&a[0]), sub(&a[1])),
@@ -1099,12 +1259,6 @@ pub fn sql(app: &App, e: &Expr, table: &str, depth: usize) -> String {
             Op::Or => format!("({})", a.iter().map(cond).collect::<Vec<_>>().join(" OR ")),
             Op::Not => format!("(NOT {})", cond(&a[0])),
             Op::If => format!("(CASE WHEN {} THEN {} ELSE {} END)", cond(&a[0]), sub(&a[1]), sub(&a[2])),
-            Op::Coalesce => format!("COALESCE({})", join(a, ", ")),
-            Op::Concat => {
-                let items: Vec<String> =
-                    a.iter().map(|e| format!("COALESCE({}, '')", text_sql(app, e, table, depth))).collect();
-                format!("NULLIF(({}), '')", items.join(" || "))
-            }
             Op::DateAdd | Op::DatetimeAdd => {
                 let f = if *op == Op::DateAdd { "date" } else { "datetime" };
                 let days = a[1..].iter().map(sub).collect::<Vec<_>>().join(" + ");
@@ -1123,13 +1277,15 @@ pub fn sql(app: &App, e: &Expr, table: &str, depth: usize) -> String {
     }
 }
 
-/// The value of an expression as text: a link shows the linked row's label.
-fn text_sql(app: &App, e: &Expr, table: &str, depth: usize) -> String {
-    match e {
-        Expr::Text(t) => quote(t),
-        Expr::Ref(p) => ref_text(app, table, p, depth, false),
+/// The value of an expression as text (`url`: encoded for a URL): a link
+/// shows the linked row's label, a condition yes / no.
+fn text_sql(app: &App, e: &Expr, table: &str, depth: usize, url: bool) -> String {
+    let text = match e {
+        Expr::Text(t) => return quote(t),
+        Expr::Ref(p) => ref_text(app, table, p, depth),
         e => format!("CAST({} AS TEXT)", sql(app, e, table, depth)),
-    }
+    };
+    if url { format!("firerow_urlencode({text})") } else { text }
 }
 
 fn format_sql(app: &App, parts: &[Part], table: &str, depth: usize, url: bool) -> String {
@@ -1142,34 +1298,31 @@ fn format_sql(app: &App, parts: &[Part], table: &str, depth: usize, url: bool) -
             // In a URL, literal spaces are encoded too (the rest is the author's URL).
             Part::Text(t) if url => quote(&t.replace(' ', "%20")),
             Part::Text(t) => quote(t),
-            Part::Ref(r) => format!("COALESCE({}, '')", ref_text(app, table, r, depth, url)),
+            Part::Expr(e) => format!("COALESCE({}, '')", text_sql(app, e, table, depth, url)),
         })
         .collect();
     // Empty parts are left out; NULL only when the whole text is empty.
     format!("NULLIF(({}), '')", items.join(" || "))
 }
 
-/// A reference as text (`url`: encoded for a URL).
-fn ref_text(app: &App, table: &str, path: &str, depth: usize, url: bool) -> String {
+/// A name as text.
+fn ref_text(app: &App, table: &str, path: &str, depth: usize) -> String {
     let leaf = resolve(app, table, path).map(|r| r.leaf);
-    // A link in a text shows the linked row's label.
-    let text = if matches!(leaf, Ok(Leaf::Me)) {
-        me_label(app, depth)
-    } else if matches!(leaf, Ok(Leaf::Link { .. })) {
-        ref_sql(app, table, &format!("{path}.display"), depth)
-    } else {
-        let bool_field = resolve(app, table, path).is_ok_and(|r| match &r.leaf {
-            Leaf::Field(f) => app.tables[&r.table].fields[f].kind == FieldType::Bool,
-            _ => false,
-        });
-        let v = ref_sql(app, table, path, depth);
-        if bool_field {
+    match leaf {
+        Ok(Leaf::Me) => me_label(app, depth),
+        // A link in a text shows the linked row's label.
+        Ok(Leaf::Link { .. }) => ref_sql(app, table, &format!("{path}.display"), depth),
+        Ok(Leaf::Field(_))
+            if resolve(app, table, path).is_ok_and(|r| match &r.leaf {
+                Leaf::Field(f) => app.tables[&r.table].fields[f].kind == FieldType::Bool,
+                _ => false,
+            }) =>
+        {
+            let v = ref_sql(app, table, path, depth);
             format!("(CASE {v} WHEN 1 THEN 'yes' WHEN 0 THEN 'no' END)")
-        } else {
-            format!("CAST({v} AS TEXT)")
         }
-    };
-    if url { format!("firerow_urlencode({text})") } else { text }
+        _ => format!("CAST({} AS TEXT)", ref_sql(app, table, path, depth)),
+    }
 }
 
 fn me_label(app: &App, depth: usize) -> String {
@@ -1191,16 +1344,30 @@ fn me_label(app: &App, depth: usize) -> String {
 /// user name the connection was given (`db::set_user`).
 fn me_sql(app: &App) -> String {
     match &app.me_link {
-        Some((t, f)) => format!(
-            "(SELECT me.id FROM \"{}\" AS me WHERE me.\"{f}\" = (SELECT user FROM temp.firerow_session) LIMIT 1)",
-            app.sql(t)
-        ),
+        Some((t, f)) => format!("(SELECT me.id FROM \"{}\" AS me WHERE me.\"{f}\" = ({USER_SQL}) LIMIT 1)", app.sql(t)),
         None => "NULL".into(),
     }
 }
 
+const USER_SQL: &str = "SELECT user FROM temp.firerow_session";
+
 fn ref_sql(app: &App, table: &str, path: &str, depth: usize) -> String {
     let Ok(r) = resolve(app, table, path) else { return "NULL".into() };
+    if depth >= SQL_DEPTH {
+        return "NULL".into(); // e.g. {parent.display} in a recursive table: stop the chain
+    }
+    if r.from_me {
+        // `me.team`: the rest of the path from the row of the logged-in user.
+        let (me_table, _) = app.me_link.as_ref().unwrap();
+        let (_, rest) = path.split_once('.').unwrap();
+        let sub = alias(depth + 1);
+        return format!(
+            "(SELECT {} FROM \"{}\" AS {sub} WHERE {sub}.id = {})",
+            ref_sql(app, me_table, rest, depth + 1),
+            app.sql(me_table),
+            me_sql(app)
+        );
+    }
     let me = alias(depth);
     if r.hops.is_empty() {
         return match r.leaf {
@@ -1210,11 +1377,9 @@ fn ref_sql(app: &App, table: &str, path: &str, depth: usize) -> String {
             Leaf::Link { col, .. } => format!("{me}.\"{col}\""),
             Leaf::Today => "date('now', 'localtime')".into(),
             Leaf::Now => "datetime('now', 'localtime')".into(),
+            Leaf::User => format!("({USER_SQL})"),
             Leaf::Me => me_sql(app),
         };
-    }
-    if depth >= SQL_DEPTH {
-        return "NULL".into(); // e.g. {parent.display} in a recursive table: stop the chain
     }
     // Follow the first link, then the rest of the path from the linked row.
     let (_, rest) = path.split_once('.').unwrap();
@@ -1228,10 +1393,9 @@ fn ref_sql(app: &App, table: &str, path: &str, depth: usize) -> String {
 }
 
 fn aggregate_sql(app: &App, agg: &Aggregate, table: &str, depth: usize) -> String {
-    let Ok(steps) = app.resolve_path(&[table.to_string(), agg.of.clone()]) else { return "NULL".into() };
-    let (child, link) = (&steps[1].table, steps[1].link.clone().unwrap_or_default());
+    let Some((child, link)) = app.reverse_link(table, &agg.of) else { return "NULL".into() };
     let (me, sub) = (alias(depth), alias(depth + 1));
-    let value = |e: &Option<Expr>| e.as_ref().map_or("NULL".into(), |e| sql(app, e, child, depth + 1));
+    let value = |e: &Option<Expr>| e.as_ref().map_or("NULL".into(), |e| sql(app, e, &child, depth + 1));
     let what = match agg.op {
         AggOp::Count => "COUNT(*)".to_string(),
         AggOp::Sum => format!("COALESCE(SUM({}), 0)", value(&agg.value)),
@@ -1240,10 +1404,10 @@ fn aggregate_sql(app: &App, agg: &Aggregate, table: &str, depth: usize) -> Strin
         AggOp::Max => format!("MAX({})", value(&agg.value)),
     };
     let filter = match &agg.filter {
-        Some(w) => format!(" AND COALESCE({}, 0)", sql(app, w, child, depth + 1)),
+        Some(w) => format!(" AND COALESCE({}, 0)", sql(app, w, &child, depth + 1)),
         None => String::new(),
     };
-    format!("(SELECT {what} FROM \"{}\" AS {sub} WHERE {sub}.\"{link}\" = {me}.id{filter})", app.sql(child))
+    format!("(SELECT {what} FROM \"{}\" AS {sub} WHERE {sub}.\"{link}\" = {me}.id{filter})", app.sql(&child))
 }
 
 /// SQL of the field `name` of `table`, for the row under the alias of
@@ -1255,7 +1419,7 @@ pub fn field_sql(app: &App, table: &str, name: &str, depth: usize) -> String {
     }
     let Some(f) = app.tables[table].fields.get(name) else { return "NULL".into() };
     let Some(e) = f.expr.as_ref().filter(|_| f.is_computed()) else { return format!("{me}.\"{name}\"") };
-    if depth > 2 * SQL_DEPTH {
+    if depth > SQL_DEPTH {
         return "NULL".into(); // unreachable after the load checks; never loop
     }
     let value = match e {
@@ -1273,14 +1437,15 @@ pub fn label_sql(app: &App, table: &str, depth: usize) -> String {
     let e = &app.tables[table].label_expr;
     let text = match e {
         Expr::Format(parts) => format_sql(app, parts, table, depth, false),
-        e => text_sql(app, e, table, depth),
+        e => text_sql(app, e, table, depth, false),
     };
     format!("COALESCE({text}, '')")
 }
 
-/// Parses and checks a view filter on `table` (also used by the API).
+/// Parses and checks a condition on `table` (a view filter; also the API).
 pub fn filter(app: &App, table: &str, v: &Yaml) -> Result<Expr> {
-    let mut e = parse_filter(v, |k| app.tables[table].fields.contains_key(k))?;
+    let mut e = parse_cond(v)?;
+    inline_vars(&mut e, &app.vars)?;
     check_filter(app, table, &mut e)?;
     Ok(e)
 }
@@ -1297,69 +1462,99 @@ mod tests {
     fn y(s: &str) -> Yaml {
         serde_yaml::from_str(s).unwrap()
     }
-
-    #[test]
-    fn parses_references_and_literals() {
-        assert_eq!(parse(&y("$a.b")).unwrap(), Expr::Ref("a.b".into()));
-        assert_eq!(parse(&y("'$$5'")).unwrap(), Expr::Text("$5".into()));
-        assert_eq!(parse(&y("done")).unwrap(), Expr::Text("done".into()));
-        assert_eq!(parse(&y("2")).unwrap(), Expr::Number(2.0));
-        assert_eq!(
-            parse(&y("{ div: [$a, 2] }")).unwrap(),
-            Expr::Call(Op::Div, vec![Expr::Ref("a".into()), Expr::Number(2.0)])
-        );
-        assert_eq!(parse(&y("{ not: $x }")).unwrap(), Expr::Call(Op::Not, vec![Expr::Ref("x".into())]));
-        assert_eq!(
-            parse_template("{a} + {b.c}").unwrap(),
-            Expr::Format(vec![Part::Ref("a".into()), Part::Text(" + ".into()), Part::Ref("b.c".into())])
-        );
-        assert_eq!(
-            parse_formula("-1 * x").unwrap(),
-            Expr::Call(Op::Mul, vec![Expr::Number(-1.0), Expr::Ref("x".into())])
-        );
+    fn r(n: &str) -> Expr {
+        Expr::Ref(n.into())
+    }
+    fn calc(s: &str) -> Result<Expr> {
+        match y(s) {
+            Yaml::Mapping(m) => parse_calc(&m),
+            _ => panic!("not a mapping"),
+        }
     }
 
     #[test]
-    fn parse_errors_name_the_problem() {
+    fn values_and_texts() {
+        assert_eq!(parse_value(&y("done")).unwrap(), Expr::Text("done".into()));
+        assert_eq!(parse_value(&y("'{price}'")).unwrap(), r("price"));
+        assert_eq!(parse_value(&y("'{site.city}'")).unwrap(), r("site.city"));
+        assert_eq!(
+            parse_value(&y("'{first} {last}'")).unwrap(),
+            Expr::Format(vec![Part::Expr(r("first")), Part::Text(" ".into()), Part::Expr(r("last"))])
+        );
+        assert_eq!(parse_value(&y("'{{literal}} braces'")).unwrap(), Expr::Text("{literal} braces".into()));
+        assert_eq!(parse_value(&y("'{today+7}'")).unwrap(), Expr::Call(Op::Add, vec![r("today"), Expr::Number(7.0)]));
+        assert_eq!(parse_value(&y("'{today-horizon}'")).unwrap(), Expr::Call(Op::Sub, vec![r("today"), r("horizon")]));
+        // `{today}` without quotes is a YAML mapping: explained.
+        let e = format!("{:#}", parse_cond(&y("{ due: { lt: {today} } }")).unwrap_err());
+        assert!(e.contains("write \"{today}\" with quotes"), "{e}");
+        assert!(parse_text("{a").is_err() && parse_text("a}").is_err() && parse_text("{a b}").is_err());
+    }
+
+    #[test]
+    fn conditions() {
+        let c = |s: &str| parse_cond(&y(s)).unwrap();
+        let eq = |n: &str, v: Expr| Expr::Call(Op::Eq, vec![r(n), v]);
+        assert_eq!(c("{ status: done }"), eq("status", Expr::Text("done".into())));
+        assert_eq!(c("{ owner: '{me}' }"), eq("owner", r("me")));
+        assert_eq!(c("{ a: null }"), Expr::Call(Op::Empty, vec![r("a")]));
+        assert_eq!(c("{ due: { lt: '{today}' } }"), Expr::Call(Op::Lt, vec![r("due"), r("today")]));
+        assert!(matches!(c("{ a: [1, 2] }"), Expr::Call(Op::In, _)));
+        assert!(matches!(c("{ a: [1, null] }"), Expr::Call(Op::Or, _)));
+        assert!(matches!(c("{ a: { not: x } }"), Expr::Call(Op::Or, _))); // or empty
+        assert!(matches!(c("{ a: { not: null } }"), Expr::Call(Op::Not, _)));
+        assert!(matches!(c("{ a: { ge: 1, le: 5 } }"), Expr::Call(Op::And, v) if v.len() == 2));
+        assert!(matches!(c("{ a: 1, b: 2 }"), Expr::Call(Op::And, v) if v.len() == 2));
+        assert!(matches!(c("{ or: [{ a: 1 }, { b: 2 }] }"), Expr::Call(Op::Or, v) if v.len() == 2));
+        assert!(matches!(c("{ not: { a: 1 } }"), Expr::Call(Op::Not, _)));
+        assert_eq!(c("{ assignee.team: x }"), eq("assignee.team", Expr::Text("x".into())));
         for (src, want) in [
-            ("{ plus: [1, 2] }", "unknown keyword"),
-            ("{ add: [1] }", "at least 2 arguments"),
-            ("{ if: [$a, 1] }", "takes 3 arguments"),
-            ("{ in: [$a, b] }", "in: [$field, [value"),
-            ("{ add: 1, sub: 2 }", "single keyword"),
-            ("$a b", "invalid reference"),
-            ("{ sum: event }", "<table>.<field>"),
-            ("{ sum: { of: event } }", "missing 'value'"),
-            ("{ count: { of: event, value: $x } }", "unknown key"),
-            ("{ empty: { of: event, where: $x } }", "{ count: { of: …, where: … } }"),
+            ("{ a: { eq: 1 } }", "unknown test 'eq'"),
+            ("{ or: { a: 1 } }", "or: [{ … }"),
+            ("done", "a condition is a mapping"),
+            ("{ 'a b': 1 }", "is not a name"),
         ] {
-            let e = format!("{:#}", parse(&y(src)).unwrap_err());
+            let e = format!("{:#}", parse_cond(&y(src)).unwrap_err());
             assert!(e.contains(want), "{src}: want '{want}' in: {e}");
         }
-        assert!(parse_template("{a").is_err());
-        assert!(parse_formula("a + b + c").is_err());
     }
 
     #[test]
-    fn filter_shorthand() {
-        let f = |s: &str| parse_filter(&y(s), |k| k == "year").unwrap();
-        let r = |n: &str| Expr::Ref(n.into());
-        assert_eq!(f("{ a: 1 }"), Expr::Call(Op::Eq, vec![r("a"), Expr::Number(1.0)]));
-        assert_eq!(f("{ a: null }"), Expr::Call(Op::Empty, vec![r("a")]));
-        assert_eq!(f("{ a: { lt: $today } }"), Expr::Call(Op::Lt, vec![r("a"), r("today")]));
-        assert!(matches!(f("{ a: [1, 2], b: x }"), Expr::Call(Op::And, v) if v.len() == 2));
-        assert!(matches!(f("{ a: { not: x } }"), Expr::Call(Op::Or, _)));
-        assert!(matches!(f("{ count(event): 0 }"), Expr::Call(Op::Eq, v) if matches!(v[0], Expr::Agg(_))));
-        // A single keyword is an expression.
-        assert!(matches!(f("{ or: [{ empty: $a }, { eq: [$b, 1] }] }"), Expr::Call(Op::Or, _)));
-        assert_eq!(f("$late"), r("late"));
-        // A field named like a keyword is a field.
-        assert_eq!(f("{ year: 2 }"), Expr::Call(Op::Eq, vec![r("year"), Expr::Number(2.0)]));
-        assert!(matches!(f("{ month: 2 }"), Expr::Call(Op::Month, _)));
+    fn calculations() {
+        assert_eq!(calc("{ div: [attendees, days] }").unwrap(), Expr::Call(Op::Div, vec![r("attendees"), r("days")]));
+        assert_eq!(calc("{ add: [price, 2.5] }").unwrap(), Expr::Call(Op::Add, vec![r("price"), Expr::Number(2.5)]));
+        assert_eq!(calc("{ sub: [deadline, 2027-01-31] }").unwrap().to_owned(), {
+            Expr::Call(Op::Sub, vec![r("deadline"), Expr::Text("2027-01-31".into())])
+        });
+        assert_eq!(calc("{ year: birth }").unwrap(), Expr::Call(Op::Year, vec![r("birth")]));
+        assert!(matches!(calc("{ if: { late: true }, then: late, else: ok }").unwrap(), Expr::Call(Op::If, _)));
+        let cases = calc("{ cases: [{ when: { a: 1 }, then: x }, { when: { a: 2 }, then: y }], else: z }").unwrap();
+        let Expr::Call(Op::If, args) = cases else { panic!() };
+        assert!(matches!(&args[2], Expr::Call(Op::If, _))); // nested in order
+        let Expr::Agg(a) = calc("{ sum: assigned.points, where: { status: done } }").unwrap() else { panic!() };
+        assert_eq!(
+            (a.op, a.of.as_str(), a.value, a.filter.is_some()),
+            (AggOp::Sum, "assigned", Some(r("points")), true)
+        );
+        let Expr::Agg(a) = calc("{ count: assigned }").unwrap() else { panic!() };
+        assert_eq!((a.of.as_str(), a.value), ("assigned", None));
+        for (src, want) in [
+            ("{ plus: [1, 2] }", "unknown key 'plus'"),
+            ("{ add: [1] }", "at least 2 operands"),
+            ("{ add: [a, b], sub: [a, b] }", "nest one in the other"),
+            ("{ if: { a: 1 }, then: x }", "'if' needs 'else'"),
+            ("{ div: [a, b], where: { a: 1 } }", "'where' does not go with 'div'"),
+            ("{ sum: assigned }", "<link>.<field>"),
+            ("{ count: assigned.points }", "write count: <link>"),
+            ("{ add: [a, true] }", "an operand is a name"),
+        ] {
+            let e = format!("{:#}", calc(src).unwrap_err());
+            assert!(e.contains(want), "{src}: want '{want}' in: {e}");
+        }
     }
 }
 
-/// The expressions, run on a real (in-memory) database.
+/// The expressions, checked against a schema and run on a real (in-memory)
+/// database.
 #[cfg(test)]
 mod sql_tests {
     use std::collections::HashMap;
@@ -1371,50 +1566,68 @@ mod sql_tests {
 
     const YAML: &str = r#"
 database: ":memory:"
+variables:
+  soon_days: 7
 apps:
   t:
     me: member.login
+    variables:
+      horizon: { add: [soon_days, 23] }
     tables:
       member:
-        display: { if: [{ empty: $nick }, $name, { format: "{name} ({nick})" }] }
+        display:
+          if: { nick: null }
+          then: "{name}"
+          else: "{name} ({nick})"
         fields:
           name: string
           nick: string
           login: string
-          done_points: { compute: { sum: { of: issue.assignee, value: $points, where: { eq: [$status, done] } } } }
-          open: { compute: { count: { of: issue.assignee, where: { ne: [$status, done] } } } }
-          mean_points: { compute: { mean: issue.assignee.points }, decimals: 1 }
-          last_due: { compute: { max: issue.assignee.due } }
+          team: string
+          done_points: { sum: assigned.points, where: { status: done } }
+          open: { count: assigned, where: { status: { not: done } } }
+          mean_points: { mean: assigned.points, decimals: 1 }
+          last_due: { max: assigned.due }
       issue:
-        display: { concat: [$key, " ", $title] }
+        display: "{key} {title}"
+        links:
+          assignee: { to: member, reverse: assigned }
         fields:
           key: string
           title: string
           status: { type: enum, values: [todo, doing, done] }
           points: number
           due: date
-          assignee: { type: relation, table: member }
-          late: { compute: { and: [{ lt: [$due, $today] }, { ne: [$status, done] }] } }
-          health: { compute: { if: [$late, late, { if: [{ le: [$due, { add: [$today, 7] }] }, soon, ok] }] } }
-          left: { compute: { sub: [$due, $today] } }
-          week_before: { compute: { sub: [$due, 7] } }
-          size: { compute: { coalesce: [$points, 0] } }
-          parity: { compute: { mod: [{ coalesce: [$points, 0] }, 2] } }
-          third: { compute: { round: [{ div: [$points, 3] }, 2] } }
-          who: { compute: { concat: [$assignee, " / ", $assignee.nick] } }
-          mine: { compute: { eq: [$assignee, $me] } }
-          link: { type: url, compute: "https://x.example/?q={title}" }
-          due_year: { compute: { year: $due } }
-          due_month: { compute: { month: $due } }
-          due_day: { compute: { day: [$due] } }
-          today_day: { compute: { day: $now } }
+          late: { when: { due: { lt: "{today}" }, status: { not: done } } }
+          health:
+            type: enum
+            values: [late, soon, ok]
+            cases:
+              - { when: { late: true }, then: late }
+              - { when: { due: { le: "{today+soon_days}" } }, then: soon }
+            else: ok
+          left: { sub: [due, today] }
+          week_before: { sub: [due, 7] }
+          size: { if: { points: null }, then: 0, else: "{points}" }
+          parity: { mod: [{ if: { points: null }, then: 0, else: "{points}" }, 2] }
+          third: { round: [{ div: [points, 3] }, 2] }
+          who: { value: "{assignee} / {assignee.nick}" }
+          mine: { when: { assignee: "{me}" } }
+          my_team: { when: { assignee.team: "{me.team}" } }
+          by: { value: "{user}" }
+          link: { type: url, value: "https://x.example/?q={title}" }
+          due_year: { year: due }
+          due_month: { month: due }
+          due_day: { day: due }
+          in_horizon: { when: { due: { le: "{today+horizon}" } } }
       note:
+        links:
+          by: { to: member, reverse: notes, default: "{me}" }
         fields:
           text: { type: string, default: "(none)" }
           status: { type: enum, values: [todo, done], default: todo }
-          due: { type: date, default: { add: [$today, 14] } }
-          at: { type: datetime, default: $now }
-          by: { type: relation, table: member, default: $me }
+          due: { type: date, default: "{today+14}" }
+          at: { type: datetime, default: "{now}" }
           size: { type: number, default: 2.5 }
 "#;
 
@@ -1454,10 +1667,18 @@ apps:
     fn expressions_compute_in_sql() {
         let (conn, cfg) = setup();
         let a = &cfg.apps["t"];
-        let ann = db::insert(&conn, a, "member", None, &form(&[("name", "Ann"), ("login", "ann")])).unwrap();
-        let bob =
-            db::insert(&conn, a, "member", None, &form(&[("name", "Bob"), ("nick", "bb"), ("login", "bob")])).unwrap();
-        let (ann, bob) = (ann.to_string(), bob.to_string());
+        let member = |name: &str, nick: &str, login: &str| {
+            db::insert(
+                &conn,
+                a,
+                "member",
+                None,
+                &form(&[("name", name), ("nick", nick), ("login", login), ("team", "core")]),
+            )
+            .unwrap()
+            .to_string()
+        };
+        let (ann, bob) = (member("Ann", "", "ann"), member("Bob", "bb", "bob"));
         let issue = |key: &str, status: &str, points: &str, due: &str, who: &str| {
             let f = form(&[
                 ("key", key),
@@ -1472,12 +1693,13 @@ apps:
         issue("A-1", "doing", "3", &day(-2), &ann); // late
         issue("A-2", "todo", "5", &day(3), &ann); // soon
         issue("A-3", "done", "8", &day(-5), &bob); // done: not late
-        issue("A-4", "todo", "", &day(30), &bob); // ok, no points
+        issue("A-4", "todo", "", &day(60), &bob); // ok, no points
 
         let is = rows(&conn, &cfg, "issue", None);
         let col = |i: usize, f: &str| is[i][f].clone();
         assert_eq!([col(0, "late"), col(1, "late"), col(2, "late")], ["1", "0", "0"]);
         assert_eq!([col(0, "health"), col(1, "health"), col(3, "health")], ["late", "soon", "ok"]);
+        assert_eq!(a.tables["issue"].fields["health"].kind, crate::config::FieldType::Enum);
         assert_eq!([col(0, "left"), col(1, "left")], ["-2", "3"]); // date - date: days
         assert_eq!(col(1, "week_before"), day(-4)); // date - number: a date
         assert_eq!([col(3, "size"), col(1, "parity"), col(0, "third")], ["0", "1", "1"]);
@@ -1486,58 +1708,53 @@ apps:
         assert_eq!([col(0, "who"), col(2, "who")], ["Ann / ", "Bob (bb) / bb"]);
         assert_eq!(col(0, "label"), "A-1 T");
         assert_eq!(col(0, "link"), "https://x.example/?q=T");
-        // year, month, day: numbers (empty for an empty date).
         let due = chrono::NaiveDate::parse_from_str(&day(-2), "%Y-%m-%d").unwrap();
         use chrono::Datelike;
         assert_eq!(
             [col(0, "due_year"), col(0, "due_month"), col(0, "due_day")],
             [due.year().to_string(), due.month().to_string(), due.day().to_string()]
         );
-        assert_eq!(col(0, "today_day"), chrono::Local::now().day().to_string());
+        // A variable computed from another one: horizon = 7 + 23 days.
+        assert_eq!([col(1, "in_horizon"), col(3, "in_horizon")], ["1", "0"]);
 
         let ms = rows(&conn, &cfg, "member", None);
         assert_eq!([ms[0]["label"].as_str(), ms[1]["label"].as_str()], ["Ann", "Bob (bb)"]); // display: an `if`
         assert_eq!([ms[0]["done_points"].as_str(), ms[1]["done_points"].as_str()], ["0", "8"]); // sum … where
         assert_eq!([ms[0]["open"].as_str(), ms[1]["open"].as_str()], ["2", "1"]); // count … where
         assert_eq!([ms[0]["mean_points"].as_str(), ms[1]["mean_points"].as_str()], ["4", "8"]); // empty skipped
-        assert_eq!(ms[1]["last_due"], day(30));
+        assert_eq!(ms[1]["last_due"], day(60));
 
-        // Filters: comparisons with $today, or / in / empty, aggregates.
+        // Filters.
         let keys = |f: &str| rows(&conn, &cfg, "issue", Some(f)).iter().map(|r| r["key"].clone()).collect::<Vec<_>>();
-        assert_eq!(keys("$late"), ["A-1"]);
-        assert_eq!(keys("{ due: { gt: $today } }"), ["A-2", "A-4"]);
-        assert_eq!(keys("{ or: [{ empty: $points }, { in: [$status, [done]] }] }"), ["A-3", "A-4"]);
+        assert_eq!(keys("{ late: true }"), ["A-1"]);
+        assert_eq!(keys("{ late: Yes }"), ["A-1"]);
+        assert_eq!(keys("{ due: { gt: '{today}' } }"), ["A-2", "A-4"]);
+        assert_eq!(keys("{ or: [{ points: null }, { status: done }] }"), ["A-3", "A-4"]);
         assert_eq!(keys("{ status: { not: [todo, done] } }"), ["A-1"]);
-        let month = |d: &str| d[5..7].to_string();
-        let want: Vec<&str> = [("A-1", -2), ("A-2", 3), ("A-3", -5), ("A-4", 30)]
-            .into_iter()
-            .filter(|(_, o)| month(&day(*o)) == month(&day(0)))
-            .map(|(k, _)| k)
-            .collect();
-        assert_eq!(keys("{ eq: [{ month: $due }, { month: $today }] }"), want);
-        assert_eq!(keys("{ gt: [{ year: $due }, 2000] }").len(), 4);
         assert_eq!(keys("{ health: soon }"), ["A-2", "A-3"]); // A-3 is done, so not late
+        assert_eq!(keys("{ assignee.nick: bb }"), ["A-3", "A-4"]);
+        assert_eq!(keys("{ points: { ge: 3, le: 5 } }"), ["A-1", "A-2"]);
         let names =
             |f: &str| rows(&conn, &cfg, "member", Some(f)).iter().map(|r| r["name"].clone()).collect::<Vec<_>>();
-        assert_eq!(names("{ gt: [{ sum: issue.assignee.points }, 7] }"), ["Ann", "Bob"]);
         assert_eq!(names("{ open: 1 }"), ["Bob"]);
 
-        // Empty values (as documented): a comparison with an empty side is
-        // false, its `not` is true; texts skip empty parts.
+        // Empty values: a test with an empty side is false, its `not` true.
         db::insert(&conn, a, "issue", None, &form(&[("key", "A-5")])).unwrap();
-        assert!(!keys("{ ne: [$status, done] }").contains(&"A-5".to_string()));
-        assert!(keys("{ not: { lt: [$due, $today] } }").contains(&"A-5".to_string()));
+        assert!(!keys("{ status: done }").contains(&"A-5".to_string()));
+        assert!(keys("{ not: { status: done } }").contains(&"A-5".to_string()));
         assert!(keys("{ status: { not: done } }").contains(&"A-5".to_string()));
         assert_eq!(rows(&conn, &cfg, "issue", Some("{ key: A-5 }"))[0]["label"], "A-5 ");
 
-        // $me: the row whose login is the connection's user.
+        // {me}, {me.team}, {user}: from the connection's user.
         db::set_user(&conn, Some("bob")).unwrap();
-        assert_eq!(keys("{ eq: [$assignee, $me] }"), ["A-3", "A-4"]);
-        assert_eq!(rows(&conn, &cfg, "issue", None)[2]["mine"], "1");
+        assert_eq!(keys("{ assignee: '{me}' }"), ["A-3", "A-4"]);
+        let is = rows(&conn, &cfg, "issue", None);
+        assert_eq!([is[2]["mine"].as_str(), is[0]["mine"].as_str(), is[0]["my_team"].as_str()], ["1", "0", "1"]);
+        assert_eq!(is[0]["by"], "bob");
         db::set_user(&conn, Some("nobody")).unwrap();
-        assert!(keys("{ eq: [$assignee, $me] }").is_empty());
+        assert!(keys("{ assignee: '{me}' }").is_empty());
         db::set_user(&conn, None).unwrap();
-        assert!(keys("{ eq: [$assignee, $me] }").is_empty());
+        assert!(keys("{ assignee: '{me}' }").is_empty());
     }
 
     #[test]
@@ -1559,42 +1776,102 @@ apps:
         );
         assert!(n[0]["at"].starts_with(&day(0)), "{}", n[0]["at"]);
         assert_eq!([&n[1]["text"], &n[1]["by"], &n[1]["status"]], ["", "", "todo"]);
-        // Without a logged-in user, $me is empty.
-        db::set_user(&conn, None).unwrap();
-        assert!(!db::defaults(&conn, a, "note").unwrap().contains_key("by"));
+    }
+
+    /// The same config, with `table` holding `fields` (YAML lines) and the
+    /// filter `filter` on issues.
+    fn load(extra_issue_fields: &str, filter: &str) -> Result<Config, String> {
+        let mut yaml = YAML.replace(
+            "          in_horizon: { when: { due: { le: \"{today+horizon}\" } } }\n",
+            &format!(
+                "          in_horizon: {{ when: {{ due: {{ le: \"{{today+horizon}}\" }} }} }}\n{extra_issue_fields}"
+            ),
+        );
+        if !filter.is_empty() {
+            yaml += &format!("    views:\n      v: {{ type: list, table: issue, filter: {filter} }}\n");
+        }
+        let mut cfg: Config = serde_yaml::from_str(&yaml).map_err(|e| e.to_string())?;
+        cfg.finish_load().map(|_| cfg).map_err(|e| format!("{e:#}"))
     }
 
     #[test]
-    fn literals_take_the_type_of_the_other_side() {
-        let (_, cfg) = setup();
-        let a = &cfg.apps["t"];
-        let check =
-            |f: &str| super::filter(a, "issue", &serde_yaml::from_str(f).unwrap()).map_err(|e| format!("{e:#}"));
-        assert!(check("{ due: { lt: 2026-12-01 } }").is_ok());
-        assert!(check("{ assignee: 3 }").is_ok()); // a link compares with an id
-        assert!(check("{ points: '5' }").is_ok()); // text that is a number
-        assert!(check("{ points: NaN }").is_err() && check("{ points: inf }").is_err()); // never in SQL
-        for yes in ["true", "True", "yes", "Yes", "YES", "1", "false", "No"] {
-            assert!(check(&format!("{{ late: {yes} }}")).is_ok(), "{yes}");
-        }
-        assert!(check("{ late: maybe }").unwrap_err().contains("write true or false"));
-        let sum =
-            super::filter(a, "member", &serde_yaml::from_str("{ eq: [{ sum: issue.assignee.title }, 1] }").unwrap());
-        assert!(format!("{:#}", sum.unwrap_err()).contains("only numbers can be summed"));
-        for (f, want) in [
-            ("{ due: { lt: 2026-13-01 } }", "not a date"),
-            ("{ status: dnoe }", "not one of the values (todo, doing, done)"),
-            ("{ assignee: ann }", "not an id of 'member'"),
-            ("{ lt: [$status, todo] }", "cannot order"),
-            ("{ eq: [$due, $points] }", "cannot combine a date ($due) with a number ($points)"),
-            ("{ and: [$late, $points] }", "expected a condition"),
-            ("{ nope: 1 }", "unknown field 'nope'"),
-            ("{ eq: [$assignee.nope, 1] }", "unknown field 'nope' in table 'member'"),
-            ("{ eq: [$title.x, 1] }", "'title' is not a link of 'issue'"),
-            ("{ eq: [$key, null] }", "empty: $field"),
+    fn mistakes_are_explained() {
+        assert!(load("", "{ due: { lt: 2026-12-01 } }").is_ok());
+        assert!(load("", "{ assignee: 3 }").is_ok()); // a link compares with an id
+        assert!(load("", "{ points: '5' }").is_ok()); // a text that is a number
+        assert!(load("", "{ status: done }").is_ok());
+        for (fields, filter, want) in [
+            ("", "{ due: { lt: 2026-13-01 } }", "not a date"),
+            ("", "{ status: dnoe }", "not one of the values (todo, doing, done)"),
+            ("", "{ assignee: ann }", "not an id of 'member'"),
+            ("", "{ status: { lt: todo } }", "cannot order"),
+            ("", "{ due: '{points}' }", "cannot combine a date (due) with a number (points)"),
+            ("", "{ nope: 1 }", "unknown name 'nope' in table 'issue'"),
+            ("", "{ assignee.nope: 1 }", "unknown name 'nope' in table 'member'"),
+            ("", "{ title.x: 1 }", "'title' is not a link of 'issue'"),
+            ("", "{ points: NaN }", "is not a number"),
+            ("", "{ late: maybe }", "write true or false"),
+            // A bare word that is a name: most likely a forgotten {…}.
+            ("", "{ title: key }", "'key' is a literal text here; to read 'key', write \"{key}\""),
+            ("          c: { value: assignee.nick }\n", "", "write \"{assignee.nick}\""),
+            ("          c: { value: title }\n", "", "write \"{title}\""),
+            ("          c: { add: [title, 1] }\n", "", "takes numbers, or a date"),
+            ("          c: { sum: assigned.points }\n", "", "'assigned' is not a link to the rows of 'issue'"),
+            ("          c: { value: '{assignee.assigned}' }\n", "", "leads to several rows"),
+            ("          c: { value: '{me}' }\n", "", "cannot be a link"),
+            ("          c: { type: date, add: [points, 1] }\n", "", "expected a date, got a number"),
+            (
+                "          c: { type: enum, values: [a, b], if: { late: true }, then: a, else: z }\n",
+                "",
+                "'z' is not one of",
+            ),
+            ("          c: { value: '{c}' }\n", "", "cycle"),
+            ("          c: { default: 1, value: x }\n", "", "a computed field has no default"),
+            ("          d2: { type: date, default: '{due}' }\n", "", "a default cannot read 'due'"),
         ] {
-            let e = check(f).unwrap_err();
-            assert!(e.contains(want), "{f}: want '{want}' in: {e}");
+            let e = load(fields, filter).err().unwrap_or_else(|| panic!("expected an error: {fields} {filter}"));
+            assert!(e.contains(want), "{fields} {filter}: want '{want}' in: {e}");
+        }
+    }
+
+    #[test]
+    fn chains_are_bounded() {
+        let chain = |n: usize| -> Result<(), String> {
+            let mut y = String::from(
+                "database: x\napps:\n  t:\n    tables:\n      p:\n        fields:\n          f0: number\n",
+            );
+            for i in 1..=n {
+                y += &format!("          f{i}: {{ add: [f{}, 1] }}\n", i - 1);
+            }
+            let mut cfg: Config = serde_yaml::from_str(&y).unwrap();
+            cfg.finish_load().map_err(|e| format!("{e:#}"))
+        };
+        assert!(chain(crate::config::MAX_DEPTH).is_ok());
+        assert!(chain(crate::config::MAX_DEPTH + 1).unwrap_err().contains("too deeply"));
+    }
+
+    #[test]
+    fn variables() {
+        let with = |vars: &str| -> Result<Config, String> {
+            let yaml = format!(
+                "database: x\nvariables:\n{vars}\napps:\n  a:\n    tables:\n      t: {{ fields: {{ x: number }} }}\n"
+            );
+            let mut cfg: Config = serde_yaml::from_str(&yaml).map_err(|e| e.to_string())?;
+            cfg.finish_load().map(|_| cfg).map_err(|e| format!("{e:#}"))
+        };
+        let cfg = with("  a: 1\n  b: { add: [a, 2] }\n  c: '{today+b}'").unwrap();
+        assert_eq!(
+            cfg.apps["a"].vars["b"],
+            super::Expr::Call(super::Op::Add, vec![super::Expr::Number(1.0), super::Expr::Number(2.0)])
+        );
+        for (vars, want) in [
+            ("  today: 1", "'today' is a built-in variable"),
+            ("  x: 1", "table 't' has a field or link with this name"),
+            ("  a: '{b}'\n  b: '{a}'", "cycle"),
+            ("  a: '{x}'", "a variable cannot read 'x'"),
+        ] {
+            let e = with(vars).err().unwrap_or_else(|| panic!("expected an error: {vars}"));
+            assert!(e.contains(want), "{vars}: want '{want}' in: {e}");
         }
     }
 }

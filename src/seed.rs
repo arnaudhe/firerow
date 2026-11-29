@@ -5,11 +5,11 @@
 //!   site:                   # table, rows in insertion order
 //!     - { _id: lyon, name: Lyon, city: Lyon }
 //!   event:
-//!     - { _parent: lyon, title: Kickoff, year: y2026 }
+//!     - { site: lyon, title: Kickoff, year: y2026 }
 //! ```
 //!
-//! `_id` gives a row a key, unique within the app. `_parent` and relation
-//! fields refer to rows by key; a key must be defined before it is used.
+//! `_id` gives a row a key, unique within the app. Links refer to rows by
+//! key; a key must be defined before it is used.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -72,8 +72,8 @@ fn load_app(conn: &Connection, app: &App, tables: &IndexMap<String, Rows>) -> Re
             for (name, value) in row {
                 match name.as_str() {
                     "_id" => key = Some(scalar(value).with_context(ctx)?),
-                    "_parent" => {
-                        let ptable = t.parent.as_deref().ok_or_else(|| anyhow!("{}: table has no parent", ctx()))?;
+                    owner if t.owner.as_deref() == Some(owner) => {
+                        let ptable = t.parent.as_deref().unwrap();
                         parent_id = Some(resolve(&keys, value, ptable).with_context(ctx)?);
                     }
                     _ => {

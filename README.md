@@ -19,13 +19,14 @@ interface backed by SQLite. It shines with hierarchical and related data
 (venues › events, people › children, sites › roles › users…), and runs as a
 single Rust binary — styles, scripts and icon included.
 
-- **Schema in YAML**: string, number, date, datetime, enum, url, bool and
-  relation fields, default values; parent / child hierarchies, recursive
-  tables; tables and columns are created at startup.
-- **Expressions**: computed fields, labels and filters in a small typed
-  language (arithmetic, dates, conditions, lookups into linked rows,
-  aggregates…) checked at startup and computed in SQL, so you can sort, filter
-  and group on them.
+- **Schema in YAML**: string, number, date, datetime, enum, url and bool
+  fields, default values; links named on both sides, compositions (owned
+  rows), recursive tables, many-to-many through link tables; tables and
+  columns are created at startup.
+- **Expressions**: computed fields, labels and filters in plain YAML
+  (calculations, conditions, values, variables, aggregates over linked rows)
+  checked at startup and computed in SQL, so you can sort, filter and group on
+  them.
 - **Views**: tables with sorting, filtering and grouping, Finder-like columns,
   list & details (split), trees, kanban boards with drag and drop, checklists.
 - **Records**: details in a modal, create / edit / delete (with a cascade
@@ -98,9 +99,10 @@ apps:
         fields:
           name: { type: string, required: true }
           city: string
-          events: { count: event }                  # computed: number of events
+          nb_events: { count: events }              # computed: number of its events
       event:
-        parent: { table: site, label: Venue }       # each event belongs to a site
+        links:
+          site: { to: site, owner: true, reverse: events }   # each event belongs to a site
         fields:
           title: { type: string, required: true }
           starts_at: datetime
@@ -110,7 +112,7 @@ apps:
               - { value: planned,   label: Planned,   color: blue }
               - { value: confirmed, label: Confirmed, color: green }
     views:
-      sites:  { type: columns, path: [site, event], fields: { event: [status, starts_at] } }
+      sites:  { type: columns, path: [site, events], fields: { event: [status, starts_at] } }
       events: { type: list, table: event, sort: starts_at, group: status }
 ```
 
@@ -120,17 +122,16 @@ apps:
 
 ## Reference
 
-- [Apps](#apps) · [Tables and fields](#tables-and-fields) · [Expressions](#expressions)
-- [Computed fields](#computed-fields) · [Labels](#labels) · [Views](#views) · [Records](#records)
+- [Apps](#apps) · [Tables, fields and links](#tables-fields-and-links) · [Expressions](#expressions)
+- [Computed fields](#computed-fields) · [Labels](#labels) · [Variables](#variables) · [Views](#views) · [Records](#records)
 - [Initial data](#initial-data) · [Themes](#themes) · [Users and access](#users-and-access)
 - [JSON API](#json-api) · [Storage](#storage) · [Development](#development)
 
 ### Apps
 
-An app groups its own tables and views; parents, relations and views only
-refer to tables of the same app. Apps are shown as tabs, their views in a bar
-below, and each app has an **Overview** page (key figures, views, tables and
-their links).
+An app groups its own tables and views; links and views only refer to tables
+of the same app. Apps are shown as tabs, their views in a bar below, and each
+app has an **Overview** page (key figures, views, tables and their links).
 
 | key | |
 |---|---|
@@ -138,18 +139,21 @@ their links).
 | `color` | accent color: `blue`, `green`, `orange`, `purple`, `red`, `teal`, `pink`, `yellow`, `gray` (each with a dark-mode variant) or `#rrggbb` |
 | `theme` | overrides the global `theme` |
 | `users` | accounts allowed in the app (default: all, read-write): `[alice, bob]`, or `{ alice: write, bob: read }` |
-| `me` | the row of the logged-in user, for `$me`: `member.login` is the row of `member` whose `login` is the account name |
+| `me` | the row of the logged-in user, read with `{me}`: `member.login` is the row of `member` whose `login` is the account name |
+| `variables` | the app's [variables](#variables) (added to the project's) |
 
-### Tables and fields
+### Tables, fields and links
 
 ```yaml
-person:
-  label: People                       # defaults to the table key
-  display: "{name}"                   # row label (default: first field)
-  parent: { table: person, label: Parent, children: Children }
+issue:
+  label: Issues                       # defaults to the table key
+  display: "{title}"                  # row label (default: the first field)
+  links:
+    project:  { to: project, owner: true, reverse: issues }
+    assignee: { to: member, reverse: assigned, reverse_label: Assigned issues }
   fields:
-    name: { type: string, required: true, label: Name }
-    birth: date                       # short form `name: type`
+    title: { type: string, required: true, label: Title }
+    due: date                         # short form `name: type`
 ```
 
 | type | stored as | input / display |
@@ -160,36 +164,40 @@ person:
 | `datetime` | `YYYY-MM-DD HH:MM:SS` | date-time picker, shown without seconds |
 | `enum` (`select`, `category`) | the value | drop-down, colored badge |
 | `url` | text | clickable link (new tab); only `http(s)`, `https://` added if missing |
-| `relation` | id of a row of `table:` | drop-down, link to the row |
 | `bool` | `0` / `1`, never empty | drop-down No / Yes (No unless `default: true`); checkbox in a `checklist` |
 
 **Enums** take `values`, each `draft` or `{ value: draft, label: Draft, color: gray }`
 (same colors as apps; automatic when omitted).
 
-**Parent / children.** `parent: site` makes each row belong to one row of
-`site` (a table can be its own parent: person › children). In the long form,
-`label` names the parent seen from a row and `children` names the rows under a
-parent; both default to the table labels.
+**Links** point each row to (at most) one row of `to` — any table, this one
+included. A link has a **name on each side**: its own (`assignee`, seen from
+an issue) and `reverse` (`assigned`, seen from a member, leading to several
+issues). Both are used by calculations (`{ count: assigned }`), conditions
+(`{ assignee.team: … }`) and view paths (`[member, assigned]`). `reverse`
+defaults to the table's name, and must be given when two links lead to the
+same table.
 
-**Relations** are foreign keys to any table, as many as you like. `reverse`
-names the rows pointing to a record through the relation, shown on that record
-(default: "Events via year"):
+| option | |
+|---|---|
+| `to` | the linked table |
+| `reverse` | the link's name seen from `to` |
+| `label`, `reverse_label` | shown on forms and records (defaults: the table labels) |
+| `required` | a row must have this link |
+| `owner: true` | **composition** (one per table): the rows belong to their owner — required (unless `to` is this table), created from it, deleted with it, shown under it (breadcrumbs, trees); a link to the same table makes a tree |
+| `default` | `"{me}"`, or a row id |
 
-```yaml
-year: { type: relation, table: year, reverse: Events of the year }
-```
+A table of links is a many-to-many relation: a BOM line `{ links: { pcb: { to: pcb, owner: true, reverse: bom }, part: { to: part, reverse: used_in } }, fields: { qty: number } }`.
 
 **Defaults.** `default` gives a new row its first value: the create form
 starts with it (the user can change it), and a row created through the API or
 the seed without that field gets it. A field submitted empty stays empty. The
-value is a literal or an [expression](docs/expressions.md#defaults) that reads no field (the
-row does not exist yet), computed when the form opens or the row is created:
+value is a literal, or reads [variables](#variables) (not fields: the row does
+not exist yet), computed when the form opens or the row is created:
 
 ```yaml
 status:   { type: enum, values: [todo, doing, done], default: todo }
-due:      { type: date, default: { add: [$today, 14] } }   # in two weeks
-created:  { type: datetime, default: $now }
-reporter: { type: relation, table: member, default: $me } # the logged-in user's row
+due:      { type: date, default: "{today+14}" }    # in two weeks
+created:  { type: datetime, default: "{now}" }
 ```
 
 A default must fit its field (an enum value, a date…): it is checked at
@@ -197,65 +205,109 @@ startup like a submitted value.
 
 ### Expressions
 
-Computed fields, labels, view filters and defaults are **expressions**,
-written in YAML, type-checked when the config is loaded and computed in SQL
-(so computed values sort, filter and group like stored ones). A node is a
-mapping with one keyword; `$` marks references, everything else is literal:
+Calculations, conditions and values are written in YAML, type-checked when the
+config is loaded and computed in SQL (so computed values sort, filter and
+group like stored ones). Three kinds, each with its place, so that a name and
+a literal text are never confused:
+
+| kind | where | a bare word is… |
+|---|---|---|
+| **condition** | `filter`, `when`, `where` | on the left (the key): a name; on the right: a value |
+| **calculation** | a computed field | a name (calculations hold no free text) |
+| **value** | after a test, `then` / `else`, `value`, `default`, `display` | a literal; `"{name}"` reads a name |
+
+A **name** is a field, a link (`assignee`, followed with dots: `assignee.team`)
+or a [variable](#variables) (`today`, `now`, `user`, `me`, or declared).
 
 ```yaml
-late:   { compute: { and: [{ lt: [$due, $today] }, { ne: [$status, done] }] } }
-health: { compute: { if: [$late, late, { if: [{ le: [$due, { add: [$today, 7] }] }, soon, ok] }] } }
-done:   { compute: { sum: { of: issue.assignee, value: $points, where: { eq: [$status, done] } } } }
+filter: { status: { not: done }, due: { lt: "{today}" } }        # a condition
+late:   { when: { due: { lt: "{today}" }, status: { not: done } } }   # Yes / No
+total:  { add: [price, shipping], decimals: 2 }                  # a calculation
+done:   { sum: assigned.points, where: { status: done } }        # over linked rows
+label:  { value: "{first} {last}" }                              # a value
 ```
 
-| | |
+| | keywords |
 |---|---|
-| references | `$field`, `$id`, `$display`, `$parent.name`, `$project.key` (up to 5 links), `$today`, `$now`, `$me` |
-| numbers | `add` `sub` `mul` `div` `mod` `round` |
-| dates | `add` / `sub` with days, `sub` of two dates, `year` `month` `day` |
-| comparisons | `eq` `ne` `lt` `le` `gt` `ge` `in` `empty` |
-| logic | `and` `or` `not` `if` `coalesce` |
-| text | `concat` `format` |
-| linked rows | `count` `sum` `mean` `min` `max` (with `of`, `value`, `where`) |
+| tests (right of a name) | a value, `[values]`, `null`, `not`, `lt` `le` `gt` `ge` |
+| logic (in a condition) | several keys (and), `or`, `not` |
+| calculations | `add` `sub` `mul` `div` `mod` `round`, `year` `month` `day`, `value` |
+| decisions | `when`, `if` + `then` / `else`, `cases` + `else` |
+| linked rows | `count` `sum` `mean` `min` `max`, with `where` |
 
 **[The expression reference](docs/expressions.md)** explains the engine,
 the types, empty values and each keyword, with examples.
 
 ### Computed fields
 
-Computed fields are not stored and are left out of forms; their type comes
-from the expression (a condition makes a `bool` field, shown Yes / No;
-`type: url` makes a text a link; `decimals` rounds a number).
+A computed field holds a calculation next to its options: it is not stored,
+not in forms, and its type comes from the calculation (a condition makes a
+`bool` field, shown Yes / No; `type: url` makes a text a link; `type: enum`
+with `values` checks the results and shows badges; `decimals` rounds a number).
 
 ```yaml
 fields:
-  fullname: { compute: "{first_name} {last_name}" }                      # a template
-  map:      { type: url, compute: "https://www.openstreetmap.org/search?query={name} {city}" }
-  per_day:  { compute: { div: [$attendees, $days] }, decimals: 0 }
-  late:     { compute: { lt: [$due, $today] } }   # Yes / No
-  city:     { lookup: parent.city }              # short for compute: $parent.city
-  events:   { count: event }                     # short for compute: { count: event }
-  total:    { sum: event.attendees }             # short for compute: { sum: event.attendees }
+  fullname: { value: "{first_name} {last_name}" }
+  city:     { value: "{site.city}" }                  # a field of a linked row
+  map:      { type: url, value: "https://www.openstreetmap.org/search?query={name} {city}" }
+  per_day:  { div: [attendees, days], decimals: 0 }
+  age:      { sub: [today, birth] }                   # days
+  events:   { count: events }                         # rows of the link `events`
+  open:     { count: assigned, where: { status: { not: done } } }
+  health:
+    type: enum
+    values: [{ value: late, color: red }, { value: ok, color: green }]
+    if: { late: true }
+    then: late
+    else: ok
 ```
 
 Computed fields can use each other; cycles are refused at startup with their
-path, and a chain holds at most **5** computed fields.
+path, and a chain holds at most **10** computed fields. To filter on a
+calculation, make it a computed field and filter on that field.
 
 ### Labels
 
-`display` is the label of a row: a template or any expression.
+`display` is the label of a row: a text (`"{…}"` reads names) or a calculation.
 
 ```yaml
 event:
-  display: "{title} | {parent.display} | {year}"           # "Salon | Halle (Lyon) | 2026"
+  display: "{title} | {site.display} | {year}"             # "Salon | Halle (Lyon) | 2026"
 member:
-  display: { if: [{ empty: $nick }, $name, { format: "{name} ({nick})" }] }
+  display: { if: { nick: null }, then: "{name}", else: "{name} ({nick})" }
 ```
 
-A link in a template shows the linked row's label (`{year}`, like
+A link in a text shows the linked row's label (`{year}`, like
 `{year.display}`). Labels can chain (a recursive `"{name} < {parent.display}"`
 walks up the lineage, with a bounded depth). Without `display`, the label is the
-first field (or the linked row's label when that field is a relation).
+first field (or the linked row's label when that field is a link).
+
+### Variables
+
+Variables are names for values, declared for the project (top level) or an
+app (which adds to or replaces the project's), read with `"{name}"` anywhere a
+value goes, or by their name in calculations:
+
+```yaml
+variables:
+  vat: 0.2
+  horizon: 90                         # days
+apps:
+  shop:
+    variables:
+      plan_end: { add: [today, horizon] }   # a calculation on other variables
+    tables:
+      item:
+        fields:
+          price: number
+          price_vat: { mul: [price, { add: [1, vat] }], decimals: 2 }
+```
+
+Built in: `today`, `now` (the server's local date and time, at each request),
+`user` (the account name), `me` (the row of the logged-in user: `me:` on the
+app; `{me.team}` reads its fields). `{today+7}`, `{today-30}` or
+`{today+horizon}` shift a date. A variable reads no field (there is no row);
+a field or link cannot have a variable's name.
 
 ### Views
 
@@ -268,9 +320,9 @@ first field (or the linked row's label when that field is a relation).
 | `board` | kanban: a column per value of an enum `column`; drag cards to change the value |
 | `checklist` | every row with a checkbox for a `bool` `field`, ticked in place |
 
-**Paths** (`columns`, `tree`): each step follows `parent` or a relation from the
-previous one — `event` (found automatically when there is a single link) or
-`event.year` (explicit). A recursive last table keeps going.
+**Paths** (`columns`, `tree`): a table, then names of links seen from the
+previous step: `[site, events]`, `[site, roles, members]`, `[year, events]`.
+A recursive table (`[person]`) keeps going.
 
 **Fields shown under items** (`columns`, `tree`, `split`): `fields: { site: [city] }`
 per table, or a list for `split`.
@@ -301,33 +353,21 @@ shopping: { type: checklist, table: item, field: taken, fields: [aisle, quantity
 active:
   type: list
   table: event
-  columns: [display, status, parent, year]   # list: also `display` and `parent` keywords
+  columns: [display, status, site, year]     # with `display` or the owner link: exactly these
   filter:
-    status: { not: cancelled }               # value, [values], null, { not: ... }, { lt: ... }
-    count(event): 0                          # number of linked rows
+    status: { not: cancelled }               # a condition (see Expressions)
+    starts_at: { gt: "{now}" }
   sort: starts_at
   desc: true
   group: year                                # tabs, or a drop-down beyond 7 values
 ```
 
-- `filter` is a condition: either the shorthand above (`field: value`, all must
-  hold; relation values are ids; `{ not: x }` keeps empty values too;
-  comparisons `lt` `le` `gt` `ge` `eq` `ne`), or an expression:
-
-  ```yaml
-  mine:    { type: board, table: issue, column: status, filter: { eq: [$assignee, $me] } }
-  overdue: { type: list, table: issue, filter: { due: { lt: $today }, status: { not: done } } }
-  triage:  { type: list, table: issue, filter: { or: [{ empty: $assignee }, { empty: $priority }] } }
-  late:    { type: list, table: issue, filter: $late }
-  ```
-
-  A single key that is a keyword (and not a field of the table) is read as an
-  expression: `{ year: 2026 }` filters on a field `year` when there is one.
-  Details in [Filters](docs/expressions.md#filters).
+- `filter` is a [condition](docs/expressions.md#conditions): `name: test`,
+  all keys must hold, with `or` and `not`. Link values are ids or `"{me}"`.
 - `group` adds an "All" tab plus one per value, with counts (enum order and
   badges, numbers in order, "None" last). The selected group is in the URL.
-- In a `list`, `columns` lists fields; the row label and the parent come first
-  unless the keywords `display` / `parent` place (or, if absent, hide) them.
+- In a `list`, `columns` lists fields; the row label and the owner come first
+  unless `display` / the owner link's name place (or, if absent, hide) them.
 
 Every table and column has a filter behind its search icon (Escape clears it);
 table headers sort on click.
@@ -336,16 +376,16 @@ table headers sort on click.
 
 Clicking a row, a link to a record or the ↗ of a column item opens the record
 in a **modal** (the URL keeps `?open=…`, so a reload reopens it; **Full page**
-leaves the modal). A record shows its fields, then one table per link: its
-children and the rows referencing it.
+leaves the modal). A record shows its owner and fields, then one table per
+link that leads to it: the rows it owns and the rows linked to it.
 
-- **Create** — a form in a modal, with the parent prefilled from the context.
+- **Create** — a form in a modal, with the owner prefilled from the context.
 - **Edit** — the same form, prefilled; rows of recursive tables cannot be moved
   under themselves or a descendant.
-- **Delete** — confirms with the impact: children are deleted with the record
-  (recursively), rows referencing it only lose the link. One transaction.
-- **Link** attaches an existing row (relation, or child of a recursive table);
-  **×** unlinks it when the link is optional.
+- **Delete** — confirms with the impact: owned rows are deleted with the record
+  (recursively), rows linked to it only lose the link. One transaction.
+- **Link** attaches an existing row (a link, or the owner of a recursive
+  table); **×** unlinks it when the link is optional.
 
 Without JavaScript, record links lead to full pages.
 
@@ -359,19 +399,19 @@ org:                                    # app
   site:                                 # table, rows in order
     - { _id: lyon, name: Halle, city: Lyon }
   event:
-    - { _parent: lyon, title: Kickoff, year: y2026, starts_at: 2026-03-01 09:30 }
+    - { site: lyon, title: Kickoff, year: y2026, starts_at: 2026-03-01 09:30 }
 ```
 
-`_id` names a row; `_parent` and relation fields refer to rows by name (defined
-earlier). `scripts/seed/csv2seed.py` converts a CSV file to this format:
+`_id` names a row; links (the owner too) refer to rows by name, defined
+earlier, unique within the app. `scripts/seed/csv2seed.py` converts a CSV
+file to this format (name a column after a link to fill it):
 
 ```bash
 python3 scripts/seed/csv2seed.py sites.csv --app org --table site --id-column code > seed.yaml
 python3 scripts/seed/csv2seed.py years.csv --app org --table year --id-column year --keep-id | tail -n +2 >> seed.yaml
 ```
 
-(`--parent-column`, `--rename OLD=NEW`, `--skip COL`; delimiter and Excel BOM
-are handled.)
+(`--rename OLD=NEW`, `--skip COL`; delimiter and Excel BOM are handled.)
 
 `scripts/seed/dir2seed.py` builds it from a directory tree, one table per depth
 (the folder name fills a field); links can point to any ancestor, standalone
@@ -380,7 +420,7 @@ cover family trees, files and required values:
 
 ```bash
 python3 scripts/seed/dir2seed.py venues --app org --level site:name --level year:year:- \
-    --level "event:title:parent=site,year=year" --set event.status=planned > seed.yaml
+    --level "event:title:site,year" --set event.status=planned > seed.yaml
 ```
 
 ### Themes
@@ -435,16 +475,16 @@ Every app is available as JSON under `/api/`:
 | request | |
 |---|---|
 | `GET /api` | apps the caller may use, with its access (`read` / `write`) |
-| `GET /api/<app>` | schema: tables, parents, fields (type, label, required, computed, enum values, relation target) |
-| `GET /api/<app>/<table>` | rows: `?limit=` (default 100, max 1000), `offset`, `sort`, `desc=true`, `parent=<id>`, `<field>=<value>` (checked like a view filter; empty = no value; conditions as `true` / `false`); answers `{total, limit, offset, rows}` |
+| `GET /api/<app>` | schema: tables, fields and links (type, label, required, computed, enum values, link target, owner) |
+| `GET /api/<app>/<table>` | rows: `?limit=` (default 100, max 1000), `offset`, `sort`, `desc=true`, `<name>=<value>` (a field or a link) (checked like a view filter; empty = no value; conditions as `true` / `false`); answers `{total, limit, offset, rows}` |
 | `GET /api/<app>/<table>/<id>` | one row |
-| `POST /api/<app>/<table>` | create (201): `{"parent_id": 1, "fields": {"title": "…", "year": 2}}` |
-| `PATCH /api/<app>/<table>/<id>` | change the given fields (and `parent_id`), keep the others |
+| `POST /api/<app>/<table>` | create (201): `{"fields": {"site": 1, "title": "…", "year": 2}}` |
+| `PATCH /api/<app>/<table>/<id>` | change the given fields and links, keep the others |
 | `DELETE /api/<app>/<table>/<id>` | delete with its children; answers `{deleted: {table: n}, unlinked: [...]}` |
 
-A row is `{"id", "parent_id" (tables with a parent), "label", "fields": {...}}`;
-computed fields are included and cannot be set; relations are ids;
-conditions (`bool`) are `true` / `false`; `$me` is the token's user. Writes
+A row is `{"id", "label", "fields": {...}}`, the fields holding the links (the
+owner first) as ids; computed fields are included and cannot be set;
+conditions (`bool`) are `true` / `false`; `{me}` is the token's user. Writes
 are validated like forms. Errors are `{"error": "…"}` with 400 (invalid),
 401 (no or bad token), 403 (no access, read-only), 404.
 
@@ -481,8 +521,8 @@ curl -H "Authorization: Bearer frw_6abbcf1b20a9c9ddbf55a0b1ade3f6c507d67dff21d3d
 ### Storage
 
 - Table `site` of app `org` is stored as `org_site`, with an `id`, a
-  `parent_id` when it has a parent, and one column per stored field (relations
-  are `REFERENCES`).
+  `parent_id` for the owner link, and one column per stored field and link
+  (links are `REFERENCES`).
 - Missing tables and columns are created at startup; nothing is ever dropped.
 - URLs: `/a/<app>` (overview), `/a/<app>/v/<view>`, `/a/<app>/t/<table>`,
   `/a/<app>/t/<table>/<id>`.

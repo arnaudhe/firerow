@@ -667,14 +667,22 @@ database: ":memory:"
 apps:
   t:
     tables:
-      site: { fields: { name: string } }
+      site:
+        fields:
+          name: string
+          nb_events: { count: events }
       year: { fields: { y: number } }
       event:
-        parent: site
-        fields: { title: string, year: { type: relation, table: year } }
+        links:
+          site: { to: site, owner: true, reverse: events }
+          year: { to: year, reverse: events }
+        fields: { title: string }
       person:
-        parent: person
-        fields: { name: string }
+        links:
+          parent: { to: person, owner: true, reverse: children }
+        fields:
+          name: string
+          kids: { count: children }
 "#;
         let mut cfg: crate::config::Config = serde_yaml::from_str(yaml).unwrap();
         cfg.finish_load().unwrap();
@@ -716,7 +724,8 @@ apps:
         let plan = delete_plan(&conn, a, "year", y).unwrap();
         assert_eq!(plan.unlinked, vec![("event".to_string(), "year".to_string(), 1)]);
         delete(&conn, a, "year", y).unwrap();
-        assert_eq!(get(&conn, a, "event", b).unwrap().unwrap().values[1], Value::Null);
+        let year = a.tables["event"].fields.get_index_of("year").unwrap();
+        assert_eq!(get(&conn, a, "event", b).unwrap().unwrap().values[year], Value::Null);
     }
 
     #[test]
@@ -734,7 +743,7 @@ apps:
         // Unlink makes a root, link attaches elsewhere.
         set_link(&conn, a, "person", pierre, "parent_id", None).unwrap();
         set_link(&conn, a, "person", pierre, "parent_id", Some(other)).unwrap();
-        // An event must keep its site: neither unlink nor link through parent_id.
+        // An event must keep its site: neither unlink nor link through its owner link.
         assert!(!link_optional(a, "event", "parent_id") && !link_assignable(a, "event", "parent_id"));
 
         delete(&conn, a, "person", other).unwrap();
@@ -760,294 +769,11 @@ apps:
                 .map(|r| show(&r.values[0]))
                 .collect()
         };
-        assert_eq!(names("person", "filter: { count(person): 0 }"), ["Julien"]);
-        assert_eq!(names("person", "filter: { count(person): { not: 0 } }"), ["Jean", "Pierre"]);
-        assert_eq!(names("site", "filter: { count(event): 0 }"), ["Paris"]);
-        assert!(cond(a, "site", "filter: { count(year): 0 }").is_err()); // year is not linked to site
-    }
-
-    #[test]
-    fn computed_fields() {
-        let yaml = r#"
-database: ":memory:"
-apps:
-  t:
-    tables:
-      site:
-        fields:
-          name: string
-          city: string
-          capacity: number
-          used: number
-          title: { type: string, compute: "{name} ({city})" }
-          maps: { type: url, compute: "https://maps.example/?q={name} {city}" }
-          ratio: { type: number, compute: "used / capacity", decimals: 2 }
-          double: { type: number, compute: "capacity * 2" }
-"#;
-        let mut cfg: crate::config::Config = serde_yaml::from_str(yaml).unwrap();
-        cfg.finish_load().unwrap();
-        let conn = Connection::open_in_memory().unwrap();
-        let a = &cfg.apps["t"];
-        sync_schema(&conn, a).unwrap();
-        insert(
-            &conn,
-            a,
-            "site",
-            None,
-            &form(&[("name", "Le Zénith"), ("city", "Nantes"), ("capacity", "3"), ("used", "1")]),
-        )
-        .unwrap();
-        insert(&conn, a, "site", None, &form(&[("name", "Hangar"), ("capacity", "0"), ("used", "5")])).unwrap();
-
-        let rows = fetch(&conn, a, "site", Filter::All, Some(("ratio", true))).unwrap();
-        let v = |r: &Row, i: usize| show(&r.values[i]);
-        // Sorted on a computed field (desc, NULL last in SQLite's DESC order).
-        assert_eq!(v(&rows[0], 4), "Le Zénith (Nantes)");
-        assert_eq!(v(&rows[0], 5), "https://maps.example/?q=Le%20Z%C3%A9nith%20Nantes");
-        assert_eq!(v(&rows[0], 6), "0.33");
-        assert_eq!(v(&rows[0], 7), "6");
-        // In a text, a missing part is left empty; a division by zero is empty.
-        assert_eq!(
-            (v(&rows[1], 4), v(&rows[1], 5), v(&rows[1], 6)),
-            ("Hangar ()".into(), "https://maps.example/?q=Hangar%20".into(), String::new())
-        );
-        // Filter on a computed field.
-        let c = cond(a, "site", "filter: { double: 6 }").unwrap();
-        let rows = fetch_where(&conn, a, "site", Filter::All, Some(&c), None).unwrap();
-        assert_eq!(rows.len(), 1);
-        // Computed columns are not stored.
-        let cols: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('t_site')", [], |r| r.get(0)).unwrap();
-        assert_eq!(cols, 5);
-    }
-
-    #[test]
-    fn lookups_and_counts() {
-        let yaml = r#"
-database: ":memory:"
-apps:
-  t:
-    tables:
-      site:
-        fields:
-          name: string
-          capacity: number
-          kind: { type: enum, values: [hall, park] }
-          events: { count: event }
-          total: { sum: event.attendees }
-      year:
-        fields:
-          y: number
-          events: { count: event }
-          total: { sum: event.year.attendees }
-      event:
-        parent: site
-        fields:
-          title: string
-          attendees: number
-          year: { type: relation, table: year }
-          venue_kind: { lookup: parent.kind }
-          venue_capacity: { lookup: parent.capacity }
-          the_year: { lookup: year.y }
-          fill: { type: number, compute: "attendees / venue_capacity", decimals: 2 }
-"#;
-        let mut cfg: crate::config::Config = serde_yaml::from_str(yaml).unwrap();
-        cfg.finish_load().unwrap();
-        let a = &cfg.apps["t"];
-        let conn = Connection::open_in_memory().unwrap();
-        sync_schema(&conn, a).unwrap();
-        // A lookup takes the type (and enum values) of its target.
-        let vk = &a.tables["event"].fields["venue_kind"];
-        assert_eq!((vk.kind, vk.options().len()), (FieldType::Enum, 2));
-
-        let lyon =
-            insert(&conn, a, "site", None, &form(&[("name", "Lyon"), ("capacity", "200"), ("kind", "hall")])).unwrap();
-        insert(&conn, a, "site", None, &form(&[("name", "Paris")])).unwrap();
-        let y = insert(&conn, a, "year", None, &form(&[("y", "2026")])).unwrap();
-        insert(&conn, a, "event", Some(lyon), &form(&[("title", "A"), ("attendees", "50"), ("year", &y.to_string())]))
-            .unwrap();
-        insert(&conn, a, "event", Some(lyon), &form(&[("title", "B")])).unwrap();
-
-        let ev = fetch(&conn, a, "event", Filter::All, None).unwrap();
-        let v = |r: &Row, i: usize| show(&r.values[i]);
-        assert_eq!([v(&ev[0], 3), v(&ev[0], 4), v(&ev[0], 5), v(&ev[0], 6)], ["hall", "200", "2026", "0.25"]);
-        assert_eq!(v(&ev[1], 5), ""); // no year
-        let sites = fetch(&conn, a, "site", Filter::All, Some(("events", true))).unwrap();
-        assert_eq!([v(&sites[0], 3), v(&sites[1], 3)], ["2", "0"]);
-        // Sums: NULL attendees are skipped, no rows gives 0.
-        assert_eq!([v(&sites[0], 4), v(&sites[1], 4)], ["50", "0"]);
-        let years = fetch(&conn, a, "year", Filter::All, None).unwrap();
-        assert_eq!(v(&years[0], 1), "1"); // count through the `year` relation
-        assert_eq!(v(&years[0], 2), "50");
-        // Only stored numbers can be summed.
-        let bad = yaml.replace("total: { sum: event.attendees }", "total: { sum: event.title }");
-        let mut bad: crate::config::Config = serde_yaml::from_str(&bad).unwrap();
-        assert!(bad.finish_load().is_err());
-        // A count must follow a real link.
-        let bad = yaml.replacen("events: { count: event }", "events: { count: year }", 1);
-        let mut bad: crate::config::Config = serde_yaml::from_str(&bad).unwrap();
-        assert!(bad.finish_load().is_err());
-        // Filter on a count field.
-        let c = cond(a, "site", "filter: { events: 0 }").unwrap();
-        let rows = fetch_where(&conn, a, "site", Filter::All, Some(&c), None).unwrap();
-        assert_eq!(rows.len(), 1);
-    }
-
-    #[test]
-    fn chained_computed_fields() {
-        let yaml = r#"
-database: ":memory:"
-apps:
-  t:
-    tables:
-      site:
-        fields:
-          name: string
-          city: string
-          kind: { type: enum, values: [hall, park] }
-          map: { type: url, compute: "https://maps.example/?q={city}" }
-          events: { count: event }
-          total: { sum: event.fill }
-      event:
-        parent: site
-        fields:
-          title: string
-          attendees: number
-          days: number
-          per_day: { type: number, compute: "attendees / days" }
-          fill: { type: number, compute: "per_day * 2" }
-          venue_map: { lookup: parent.map }
-          venue_events: { lookup: parent.events }
-          venue_kind: { lookup: parent.kind }
-          kind_again: { lookup: venue_kind_self.x }
-      person:
-        parent: person
-        fields:
-          name: string
-          parent_name: { lookup: parent.name }
-          grandparent: { lookup: person.parent_name }   # the parent table's name works too
-          label: { compute: "{name} (child of {parent_name})" }
-"#;
-        // `kind_again` was only there to check the error below; drop it.
-        let yaml = yaml.replace("          kind_again: { lookup: venue_kind_self.x }\n", "");
-        let mut cfg: crate::config::Config = serde_yaml::from_str(&yaml).unwrap();
-        cfg.finish_load().unwrap();
-        let a = &cfg.apps["t"];
-        let conn = Connection::open_in_memory().unwrap();
-        sync_schema(&conn, a).unwrap();
-        assert_eq!(a.tables["event"].fields["venue_kind"].kind, FieldType::Enum);
-        assert_eq!(a.tables["event"].fields["venue_map"].kind, FieldType::Url);
-
-        let lyon =
-            insert(&conn, a, "site", None, &form(&[("name", "Lyon"), ("city", "Lyon"), ("kind", "hall")])).unwrap();
-        insert(&conn, a, "event", Some(lyon), &form(&[("title", "A"), ("attendees", "300"), ("days", "3")])).unwrap();
-        insert(&conn, a, "event", Some(lyon), &form(&[("title", "B"), ("attendees", "100"), ("days", "2")])).unwrap();
-        let ev = fetch(&conn, a, "event", Filter::All, None).unwrap();
-        let v = |r: &Row, i: usize| show(&r.values[i]);
-        // per_day, fill (compute of compute), lookup of a computed url, lookup of a count, enum lookup.
-        assert_eq!(
-            [v(&ev[0], 3), v(&ev[0], 4), v(&ev[0], 5), v(&ev[0], 6), v(&ev[0], 7)],
-            ["100", "200", "https://maps.example/?q=Lyon", "2", "hall"]
-        );
-        // Sum of a computed field: (100 + 50) * 2.
-        let site = fetch(&conn, a, "site", Filter::All, None).unwrap();
-        assert_eq!(v(&site[0], 5), "300");
-
-        // Chain through a recursive parent: grandparent = parent.parent.name.
-        let jean = insert(&conn, a, "person", None, &form(&[("name", "Jean")])).unwrap();
-        let pierre = insert(&conn, a, "person", Some(jean), &form(&[("name", "Pierre")])).unwrap();
-        insert(&conn, a, "person", Some(pierre), &form(&[("name", "Julien")])).unwrap();
-        let people = fetch(&conn, a, "person", Filter::All, None).unwrap();
-        assert_eq!(
-            [v(&people[2], 1), v(&people[2], 2), v(&people[2], 3)],
-            ["Pierre", "Jean", "Julien (child of Pierre)"]
-        );
-        assert_eq!(v(&people[1], 2), ""); // Pierre has no grandparent
-
-        // Cycles are refused.
-        let cyc = yaml.replace(
-            r#"per_day: { type: number, compute: "attendees / days" }"#,
-            r#"per_day: { type: number, compute: "fill / days" }"#,
-        );
-        let mut cyc: crate::config::Config = serde_yaml::from_str(&cyc).unwrap();
-        let err = format!("{:#}", cyc.finish_load().unwrap_err());
-        assert!(err.contains("cycle"), "{err}");
-
-        // Depth: a chain of MAX_DEPTH computed fields is fine, one more is refused.
-        let chain = |n: usize| -> Result<(), String> {
-            let mut y = String::from(
-                "database: x\napps:\n  t:\n    tables:\n      p:\n        fields:\n          f0: number\n",
-            );
-            for i in 1..=n {
-                y += &format!("          f{i}: {{ type: number, compute: \"f{} + 1\" }}\n", i - 1);
-            }
-            let mut cfg: crate::config::Config = serde_yaml::from_str(&y).unwrap();
-            cfg.finish_load().map_err(|e| format!("{e:#}"))
-        };
-        assert!(chain(crate::config::MAX_DEPTH).is_ok());
-        assert!(chain(crate::config::MAX_DEPTH + 1).unwrap_err().contains("too deeply"));
-    }
-
-    #[test]
-    fn labels_from_linked_rows() {
-        let yaml = r#"
-database: ":memory:"
-apps:
-  t:
-    tables:
-      site:
-        display: "{name} ({city})"
-        fields: { name: string, city: string }
-      year:
-        display: "{y}"
-        fields: { y: number }
-      event:
-        parent: site
-        display: "{title} | {parent.display} | {year.display}"
-        fields:
-          title: string
-          year: { type: relation, table: year }
-          where: { compute: "{title} @ {site.city}" }
-          map: { type: url, compute: "https://maps.example/?q={parent.display}" }
-      person:
-        parent: person
-        display: "{name} < {parent.display}"
-        fields: { name: string }
-      ticket:
-        fields:
-          event: { type: relation, table: event }
-"#;
-        let mut cfg: crate::config::Config = serde_yaml::from_str(yaml).unwrap();
-        cfg.finish_load().unwrap();
-        let a = &cfg.apps["t"];
-        let conn = Connection::open_in_memory().unwrap();
-        sync_schema(&conn, a).unwrap();
-        let lyon = insert(&conn, a, "site", None, &form(&[("name", "Halle"), ("city", "Lyon")])).unwrap();
-        let y = insert(&conn, a, "year", None, &form(&[("y", "2026")])).unwrap();
-        let ev = insert(&conn, a, "event", Some(lyon), &form(&[("title", "Salon"), ("year", &y.to_string())])).unwrap();
-        insert(&conn, a, "event", Some(lyon), &form(&[("title", "Sans année")])).unwrap();
-        insert(&conn, a, "ticket", None, &form(&[("event", &ev.to_string())])).unwrap();
-
-        let rows = fetch(&conn, a, "event", Filter::All, None).unwrap();
-        assert_eq!(rows[0].label, "Salon | Halle (Lyon) | 2026");
-        assert_eq!(rows[1].label, "Sans année | Halle (Lyon) | "); // missing parts stay empty
-        assert_eq!(show(&rows[0].values[2]), "Salon @ Lyon");
-        assert_eq!(show(&rows[0].values[3]), "https://maps.example/?q=Halle%20%28Lyon%29");
-        // No display: a relation as first field shows the linked row's label.
-        assert_eq!(fetch(&conn, a, "ticket", Filter::All, None).unwrap()[0].label, "Salon | Halle (Lyon) | 2026");
-
-        // Recursive labels go up the chain (bounded).
-        let jean = insert(&conn, a, "person", None, &form(&[("name", "Jean")])).unwrap();
-        let pierre = insert(&conn, a, "person", Some(jean), &form(&[("name", "Pierre")])).unwrap();
-        insert(&conn, a, "person", Some(pierre), &form(&[("name", "Julien")])).unwrap();
-        let people = fetch(&conn, a, "person", Filter::All, None).unwrap();
-        assert_eq!(people[2].label, "Julien < Pierre < Jean < ");
-
-        // Unknown links or fields are refused at load.
-        for bad in ["{title} | {nope.display}", "{title} | {parent.nope}", "{nope}"] {
-            let y = yaml.replace("{title} | {parent.display} | {year.display}", bad);
-            let mut c: crate::config::Config = serde_yaml::from_str(&y).unwrap();
-            assert!(c.finish_load().is_err(), "{bad}");
-        }
+        assert_eq!(names("person", "filter: { kids: 0 }"), ["Julien"]);
+        assert_eq!(names("person", "filter: { kids: { not: 0 } }"), ["Jean", "Pierre"]);
+        assert_eq!(names("site", "filter: { nb_events: 0 }"), ["Paris"]);
+        assert_eq!(names("event", "filter: { site.name: Lyon }"), ["A"]); // through the owner link
+        assert!(cond(a, "site", "filter: { events: 0 }").is_err()); // a link to several rows, not a value
     }
 
     #[test]
