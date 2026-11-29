@@ -5,8 +5,9 @@
 //! logged-in browser. A token acts as its user, with the same per-app read /
 //! write access. Without users in the config, the API is open, like the pages.
 //!
-//! Rows are `{"id", "parent_id"?, "label", "fields": {...}}`; computed fields
-//! are included (read-only). Writes take `{"parent_id"?, "fields": {...}}`.
+//! Rows are `{"id", "label", "fields": {...}}`: fields and links (as ids,
+//! the owner link first); computed fields are included (read-only). Writes
+//! take `{"fields": {...}}`.
 
 use axum::Json;
 use serde_json::{Map, Value as JsonValue, json};
@@ -109,13 +110,13 @@ fn json_value(v: &rusqlite::types::Value) -> JsonValue {
 
 fn row_json(cfg: &App, table: &str, r: &Row) -> JsonValue {
     let t = &cfg.tables[table];
-    let fields: Map<String, JsonValue> =
-        t.fields.iter().zip(&r.values).map(|((name, f), v)| (name.clone(), field_value_json(f, v))).collect();
+    let mut fields: Map<String, JsonValue> = Map::new();
+    if let Some(owner) = &t.owner {
+        fields.insert(owner.clone(), json!(r.parent_id));
+    }
+    fields.extend(t.fields.iter().zip(&r.values).map(|((name, f), v)| (name.clone(), field_value_json(f, v))));
     let mut out = Map::new();
     out.insert("id".into(), json!(r.id));
-    if t.parent.is_some() {
-        out.insert("parent_id".into(), json!(r.parent_id));
-    }
     out.insert("label".into(), json!(r.display()));
     out.insert("fields".into(), JsonValue::Object(fields));
     JsonValue::Object(out)
@@ -163,8 +164,13 @@ pub(super) async fn api_schema(State(st): St, headers: axum::http::HeaderMap, Pa
         .tables
         .iter()
         .map(|(name, t)| {
-            let fields: Map<String, JsonValue> = t.fields.iter().map(|(n, f)| (n.clone(), field_json(f))).collect();
-            (name.clone(), json!({ "label": cfg.table_label(name), "parent": t.parent, "fields": fields }))
+            let mut fields: Map<String, JsonValue> = Map::new();
+            if let (Some(owner), Some(to)) = (&t.owner, &t.parent) {
+                let label = cfg.parent_label(name);
+                fields.insert(owner.clone(), json!({ "type": "relation", "label": label, "table": to, "owner": true }));
+            }
+            fields.extend(t.fields.iter().map(|(n, f)| (n.clone(), field_json(f))));
+            (name.clone(), json!({ "label": cfg.table_label(name), "fields": fields }))
         })
         .collect();
     Ok(Json(json!({ "name": cfg.name, "title": cfg.title(), "access": access_name(access), "tables": tables }))
@@ -172,7 +178,7 @@ pub(super) async fn api_schema(State(st): St, headers: axum::http::HeaderMap, Pa
 }
 
 /// Query parameters of a list that are not field filters.
-const LIST_PARAMS: &[&str] = &["limit", "offset", "sort", "desc", "parent"];
+const LIST_PARAMS: &[&str] = &["limit", "offset", "sort", "desc"];
 
 /// `GET /api/{app}/{table}?limit=&offset=&sort=&desc=&parent=&<field>=<value>`
 /// (an empty value matches empty fields).
@@ -198,15 +204,10 @@ pub(super) async fn api_list(
         return Err(ApiError::bad(format!("cannot sort on unknown field '{s}'")));
     }
     let desc = matches!(param("desc"), Some("1" | "true"));
-    let parent: Option<i64> = match param("parent") {
-        None => None,
-        Some(_) if t.parent.is_none() => return Err(ApiError::bad(format!("'{table}' has no parent"))),
-        Some(v) => Some(v.parse().map_err(|_| ApiError::bad("'parent' must be an id"))?),
-    };
     // `field=value` (all must hold; an empty value matches empty fields).
     let mut conditions = vec![];
     for (k, v) in q.iter().filter(|(k, _)| !LIST_PARAMS.contains(&k.as_str())) {
-        if !t.fields.contains_key(k) {
+        if !t.fields.contains_key(k) && t.owner.as_ref() != Some(k) {
             return Err(ApiError::bad(format!("unknown field '{k}'")));
         }
         let field = Expr::Ref(k.clone());
@@ -223,16 +224,9 @@ pub(super) async fn api_list(
     if let Some(c) = &mut cond {
         crate::expr::check_filter(cfg, &table, c).map_err(|e| ApiError::bad(format!("{e:#}")))?;
     }
-    let filter = match parent {
-        Some(p) => Filter::Link("parent_id", Some(p)),
-        None => Filter::All,
-    };
     let conn = st.db(user.as_deref())?;
-    let total = db::count_where(&conn, cfg, &table, filter, cond.as_ref())?;
-    let filter = match parent {
-        Some(p) => Filter::Link("parent_id", Some(p)),
-        None => Filter::All,
-    };
+    let total = db::count_where(&conn, cfg, &table, Filter::All, cond.as_ref())?;
+    let filter = Filter::All;
     let page = Some(db::Page { limit, offset });
     let rows = db::fetch_page(&conn, cfg, &table, filter, cond.as_ref(), sort.map(|s| (s, desc)), page)?;
     let rows: Vec<JsonValue> = rows.iter().map(|r| row_json(cfg, &table, r)).collect();
@@ -250,12 +244,10 @@ pub(super) async fn api_get(
     Ok(Json(row_json(cfg, &table, &row)).into_response())
 }
 
-/// The body of a write: `{"parent_id"?: id|null, "fields": {...}}`.
+/// The body of a write: `{"fields": {...}}` (fields and links).
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct WriteBody {
-    #[serde(default, deserialize_with = "present")]
-    parent_id: Option<Option<i64>>,
     #[serde(default)]
     fields: Map<String, JsonValue>,
 }
@@ -266,16 +258,23 @@ fn write_body(bytes: &[u8]) -> Result<WriteBody, ApiError> {
     serde_json::from_slice(bytes).map_err(|e| ApiError::bad(format!("invalid JSON body: {e}")))
 }
 
-/// Tells an absent `parent_id` (keep it) from `null` (no parent).
-fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<i64>>, D::Error> {
-    use serde::Deserialize;
-    Option::<i64>::deserialize(d).map(Some)
+/// The owner link of a write, if given: `Some(None)` to clear it.
+fn owner_of(t: &crate::config::Table, fields: &Map<String, JsonValue>) -> Result<Option<Option<i64>>, ApiError> {
+    let Some(v) = t.owner.as_ref().and_then(|o| fields.get(o)) else { return Ok(None) };
+    match v {
+        JsonValue::Null => Ok(Some(None)),
+        v => v.as_i64().map(|id| Some(Some(id))).ok_or_else(|| ApiError::bad("a link takes the id of a row")),
+    }
 }
 
-/// JSON field values as the text the form validation expects.
+/// JSON field values as the text the form validation expects (the owner
+/// link apart: `owner_of`).
 fn form_fields(t: &crate::config::Table, fields: &Map<String, JsonValue>) -> Result<HashMap<String, String>, ApiError> {
     let mut out = HashMap::new();
     for (k, v) in fields {
+        if t.owner.as_ref() == Some(k) {
+            continue;
+        }
         let f = t.fields.get(k).ok_or_else(|| ApiError::bad(format!("unknown field '{k}'")))?;
         if f.is_computed() {
             return Err(ApiError::bad(format!("'{k}' is computed and cannot be set")));
@@ -302,13 +301,14 @@ pub(super) async fn api_create(
     let body = write_body(&bytes)?;
     let (cfg, _, user) = target(&st, &headers, &app, Some(&table), true)?;
     let form = form_fields(&cfg.tables[&table], &body.fields)?;
+    let owner = owner_of(&cfg.tables[&table], &body.fields)?.flatten();
     let conn = st.db(user.as_deref())?;
-    let id = db::insert(&conn, cfg, &table, body.parent_id.flatten(), &form).map_err(ApiError::bad)?;
+    let id = db::insert(&conn, cfg, &table, owner, &form).map_err(ApiError::bad)?;
     let row = db::get(&conn, cfg, &table, id)?.ok_or_else(|| ApiError::not_found("record"))?;
     Ok((StatusCode::CREATED, Json(row_json(cfg, &table, &row))).into_response())
 }
 
-/// `PATCH /api/{app}/{table}/{id}`: changes the given fields (and parent);
+/// `PATCH /api/{app}/{table}/{id}`: changes the given fields and links;
 /// the others keep their values.
 pub(super) async fn api_update(
     State(st): St,
@@ -329,7 +329,7 @@ pub(super) async fn api_update(
         .map(|((name, _), v)| (name.clone(), db::show(v)))
         .collect();
     form.extend(form_fields(t, &body.fields)?);
-    let parent = body.parent_id.unwrap_or(current.parent_id);
+    let parent = owner_of(t, &body.fields)?.unwrap_or(current.parent_id);
     db::update(&conn, cfg, &table, id, parent, &form).map_err(ApiError::bad)?;
     let row = db::get(&conn, cfg, &table, id)?.ok_or_else(|| ApiError::not_found("record"))?;
     Ok(Json(row_json(cfg, &table, &row)).into_response())

@@ -105,13 +105,14 @@ pub(super) enum Col {
     Field(usize),
 }
 
-/// Columns of a table card. `columns` lists fields; with the keyword
-/// `display` or `parent` in it, exactly the listed columns are shown, in that
-/// order; otherwise the label and the parent come first. `hide` is the link
-/// column pointing to the record a child table belongs to.
+/// Columns of a table card. `columns` lists fields; with `display` or the
+/// owner link in it, exactly the listed columns are shown, in that order;
+/// otherwise the label and the owner come first. `hide` is the link column
+/// pointing to the record a child table belongs to.
 pub(super) fn table_columns(t: &crate::config::Table, columns: Option<&[String]>, hide: Option<&str>) -> Vec<Col> {
-    let keyword = |c: &str, k: &str| c == k && !t.fields.contains_key(k);
-    let explicit = columns.is_some_and(|cols| cols.iter().any(|c| keyword(c, "display") || keyword(c, "parent")));
+    let owner = t.owner.as_deref().unwrap_or("parent_id");
+    let keyword = |c: &str, k: &str| c == k;
+    let explicit = columns.is_some_and(|cols| cols.iter().any(|c| keyword(c, "display") || keyword(c, owner)));
     let parent_ok = t.parent.is_some() && hide != Some("parent_id");
     let field = |c: &str| t.fields.get_index_of(c).filter(|_| Some(c) != hide).map(Col::Field);
     match columns {
@@ -119,7 +120,7 @@ pub(super) fn table_columns(t: &crate::config::Table, columns: Option<&[String]>
             .iter()
             .filter_map(|c| match c.as_str() {
                 c if keyword(c, "display") => Some(Col::Label),
-                c if keyword(c, "parent") => parent_ok.then_some(Col::Parent),
+                c if keyword(c, owner) => parent_ok.then_some(Col::Parent),
                 c => field(c),
             })
             .collect(),
@@ -425,23 +426,22 @@ mod tests {
 
     #[test]
     fn list_columns() {
-        let mut t: crate::config::Table =
-            serde_yaml::from_str("fields: { title: string, status: string, display: string }").unwrap();
-        // `parent` is filled at load; emulate a table with a parent.
+        let mut t: crate::config::Table = serde_yaml::from_str("fields: { title: string, status: string }").unwrap();
+        // The owner link is filled at load; emulate a table owned by a site.
         t.parent = Some("site".into());
+        t.owner = Some("site".into());
         let cols = |c: Option<&[&str]>, hide: Option<&str>| {
             let owned: Option<Vec<String>> = c.map(|c| c.iter().map(|s| s.to_string()).collect());
             table_columns(&t, owned.as_deref(), hide)
         };
         // Default: label, parent, fields.
-        assert_eq!(cols(None, None), [Col::Label, Col::Parent, Col::Field(0), Col::Field(1), Col::Field(2)]);
+        assert_eq!(cols(None, None), [Col::Label, Col::Parent, Col::Field(0), Col::Field(1)]);
         // Fields only: label and parent still first.
         assert_eq!(cols(Some(&["status"]), None), [Col::Label, Col::Parent, Col::Field(1)]);
-        // With `parent`: exactly these columns, in order; no label.
-        assert_eq!(cols(Some(&["status", "parent", "title"]), None), [Col::Field(1), Col::Parent, Col::Field(0)]);
-        // A real field named `display` wins over the keyword.
-        assert_eq!(cols(Some(&["display", "parent"]), None), [Col::Field(2), Col::Parent]);
-        // In a child table, the parent column is hidden.
-        assert_eq!(cols(Some(&["parent", "title"]), Some("parent_id")), [Col::Field(0)]);
+        // With the owner link: exactly these columns, in order; no label.
+        assert_eq!(cols(Some(&["status", "site", "title"]), None), [Col::Field(1), Col::Parent, Col::Field(0)]);
+        assert_eq!(cols(Some(&["display", "site"]), None), [Col::Label, Col::Parent]);
+        // In a child table, the owner column is hidden.
+        assert_eq!(cols(Some(&["site", "title"]), Some("parent_id")), [Col::Field(0)]);
     }
 }

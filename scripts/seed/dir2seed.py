@@ -6,23 +6,25 @@ Each depth of folders is a table; the folder name fills one field:
     venues/
       Halle Tony Garnier/          -> site  (name)
         2026/                      -> year  (year)     one row per distinct year
-          Salon du velo/           -> event (title)    child of the site, linked to the year
+          Salon du velo/           -> event (title)    linked to its site and to the year
 
     python3 scripts/seed/dir2seed.py venues --app org \\
         --level site:name \\
         --level year:year:- \\
-        --level "event:title:parent=site,year=year" \\
+        --level "event:title:site,year=year" \\
         --set event.status=planned > seed.yaml
 
 --level TABLE:FIELD[:LINKS]   one per depth, from the top. LINKS (comma separated):
-    parent           `_parent` = the row of the level just above (the default)
-    parent=TABLE     `_parent` = the nearest ancestor row of TABLE
-    FIELD=TABLE      relation FIELD = the nearest ancestor row of TABLE
+    LINK             the link LINK = the nearest ancestor row of the table
+                     LINK, or else the row of the level just above
+    LINK=TABLE       the link LINK = the nearest ancestor row of TABLE
     -                no link: a standalone table, folders with the same name
                      (anywhere) make a single row
+                     (default: one link named after the table just above)
 --recursive          the last level repeats at any depth (person > children > ...)
---files TABLE:FIELD  also make a row of TABLE for each file (FIELD = file name),
-                     child of its folder's row
+--files TABLE:FIELD[:LINK]  also make a row of TABLE for each file (FIELD =
+                     file name), linked to its folder's row by LINK (default:
+                     named after the folder's table)
 --set TABLE.FIELD=VALUE   a value for every row of TABLE (e.g. a required field)
 --hidden             include names starting with "." (skipped by default)
 
@@ -42,13 +44,15 @@ def parse_level(spec):
     if len(parts) not in (2, 3) or not all(parts[:2]):
         sys.exit(f"--level {spec!r}: expected TABLE:FIELD[:LINKS]")
     table, field = parts[0], parts[1]
-    links = parts[2] if len(parts) == 3 else "parent"
+    links = parts[2] if len(parts) == 3 else ""
     if links == "-":
         return {"table": table, "field": field, "links": [], "standalone": True}
     parsed = []
-    for link in links.split(","):
+    for link in filter(None, links.split(",")):
         name, _, target = link.strip().partition("=")
         parsed.append((name, target or None))  # target None: the level just above
+    if not parsed:
+        parsed = [(None, None)]  # a link named after the table just above
     return {"table": table, "field": field, "links": parsed, "standalone": False}
 
 
@@ -77,9 +81,11 @@ def main():
         if not (table and field and _):
             sys.exit(f"--set {s!r}: expected TABLE.FIELD=VALUE")
         defaults.setdefault(table, {})[field] = value
-    files_table = files_field = None
+    files_table = files_field = files_link = None
     if a.files:
         files_table, _, files_field = a.files.partition(":")
+        files_field, _, files_link = files_field.partition(":")
+        files_link = files_link or None
         if not files_field:
             sys.exit("--files: expected TABLE:FIELD")
 
@@ -116,17 +122,19 @@ def main():
                     row = {"_id": key}
                     for link, target in level["links"]:
                         if target is None:
-                            ref = ancestors[-1][1] if ancestors else None
+                            # The nearest ancestor of the link's name, or the row just above.
+                            named = next((k for t, k in reversed(ancestors) if t == link), None)
+                            ref = named or (ancestors[-1][1] if ancestors else None)
                         else:
                             ref = next((k for t, k in reversed(ancestors) if t == target), None)
                         if ref is None:
-                            continue  # a root: no parent
-                        row["_parent" if link == "parent" else link] = ref
+                            continue  # a root: no link
+                        row[link or ancestors[-1][0]] = ref
                     row[level["field"]] = name
                     add(level["table"], row)
                 walk(entry.path, depth + 1, ancestors + [(level["table"], key)])
             elif entry.is_file(follow_symlinks=False) and files_table and ancestors:
-                add(files_table, {"_parent": ancestors[-1][1], files_field: entry.name})
+                add(files_table, {files_link or ancestors[-1][0]: ancestors[-1][1], files_field: entry.name})
 
     walk(a.root, 0, [])
     out = sys.stdout

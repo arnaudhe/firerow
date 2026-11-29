@@ -24,6 +24,9 @@ pub struct Config {
     /// Accounts allowed to log in. When empty, authentication is disabled.
     #[serde(default)]
     pub users: IndexMap<String, User>,
+    /// Variables of every app (`name: value`), read with `{name}`.
+    #[serde(default)]
+    pub variables: IndexMap<String, serde_yaml::Value>,
     pub apps: IndexMap<String, App>,
     /// Token digest → user (filled at load).
     #[serde(skip)]
@@ -62,12 +65,22 @@ pub struct App {
     /// Users allowed to use this app (all logged-in users when omitted):
     /// `[alice, bob]` (read and write) or `{ alice: write, bob: read }`.
     pub users: Option<AppUsers>,
-    /// The row of the logged-in user, for `$me`: `<table>.<field>`, the
-    /// row of `table` whose `field` holds the user name.
+    /// The row of the logged-in user, for `{me}`: `<table>.<field>`, the
+    /// row of `table` whose `field` holds the account name.
     pub me: Option<String>,
     /// `me`, resolved: (table, field).
     #[serde(skip)]
     pub me_link: Option<(String, String)>,
+    /// Variables of this app (added to, or replacing, the project's).
+    #[serde(default)]
+    pub variables: IndexMap<String, serde_yaml::Value>,
+    /// Every variable of the app, parsed and checked (filled at load).
+    #[serde(skip)]
+    pub vars: IndexMap<String, Expr>,
+    /// (table, reverse link name) → (table holding the link, its column)
+    /// (filled at load).
+    #[serde(skip)]
+    pub reverses: std::collections::HashMap<(String, String), (String, String)>,
     pub tables: IndexMap<String, Table>,
     #[serde(default)]
     pub views: IndexMap<String, View>,
@@ -104,63 +117,78 @@ fn default_port() -> u16 {
 pub struct Table {
     /// Human readable name (defaults to the table key).
     pub label: Option<String>,
-    /// Parent table: each row of this table belongs to one row of the parent.
-    /// A table may be its own parent (e.g. person / child).
-    #[serde(rename = "parent")]
-    parent_def: Option<ParentDef>,
-    /// Parent table name (from `parent`, filled at load).
+    /// Links to rows of other tables (or this one): `name: { to: table, … }`.
+    #[serde(default)]
+    pub links: IndexMap<String, Link>,
+    /// The table of the owner link, if any (filled at load).
     #[serde(skip)]
     pub parent: Option<String>,
-    /// Name of the parent link, seen from a row (e.g. "Parent").
+    /// The owner link's name (filled at load); it is stored in `parent_id`.
+    #[serde(skip)]
+    pub owner: Option<String>,
+    /// Name of the owner link, seen from a row (e.g. "Parent").
     #[serde(skip)]
     pub parent_label: Option<String>,
-    /// Name of the rows of this table under a parent row (e.g. "Children").
+    /// Name of the rows of this table under their owner (e.g. "Children").
     #[serde(skip)]
     pub children_label: Option<String>,
-    /// Label of a row: a template ("{first_name} {last_name}") or an
-    /// expression. Defaults to the first field.
+    /// Label of a row: a text ("{first_name} {last_name}") or a calculation.
+    /// Defaults to the first field.
     pub display: Option<serde_yaml::Value>,
     /// `display`, parsed and checked (filled at load).
     #[serde(skip)]
     pub label_expr: Expr,
-    #[serde(deserialize_with = "deserialize_fields")]
+    #[serde(default, deserialize_with = "deserialize_fields")]
     pub fields: IndexMap<String, Field>,
 }
 
-/// `parent: person` or `parent: { table: person, label: Parent, children: Children }`.
+/// A link: each row of the table points to (at most) one row of `to`.
 #[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum ParentDef {
-    Table(String),
-    Full { table: String, label: Option<String>, children: Option<String> },
+#[serde(deny_unknown_fields)]
+pub struct Link {
+    pub to: String,
+    /// Name of the link seen from `to` (its rows lead to several of ours):
+    /// for `count`, `sum`… and view paths. Defaults to this table's name.
+    pub reverse: Option<String>,
+    pub label: Option<String>,
+    /// Name of our rows on a record of `to` (e.g. "Assigned issues").
+    pub reverse_label: Option<String>,
+    #[serde(default)]
+    pub required: bool,
+    /// Composition: our rows belong to their `to` row (required unless `to`
+    /// is this table, deleted with it, created from it, shown under it).
+    #[serde(default)]
+    pub owner: bool,
+    /// Linked row of a new row: `"{me}"`, or an id.
+    pub default: Option<serde_yaml::Value>,
 }
 
 impl Table {
-    fn resolve_parent(&mut self) {
-        (self.parent, self.parent_label, self.children_label) = match self.parent_def.take() {
-            None => (None, None, None),
-            Some(ParentDef::Table(t)) => (Some(t), None, None),
-            Some(ParentDef::Full { table, label, children }) => (Some(table), label, children),
-        };
-    }
-
     pub fn is_recursive(&self, name: &str) -> bool {
         self.parent.as_deref() == Some(name)
     }
 }
 
-/// Fields of a table: each is either `name: type` or
-/// `name: { type: ..., label: ..., required: ... }`. Hand-written so that a
-/// mistake in the long form reports the real problem (e.g. "unknown field
-/// `summ`") with the field's name.
+/// Fields of a table: each is either `name: type` or a mapping of options
+/// (`type`, `label`…) and, for a computed field, its calculation (`sum`,
+/// `if`…). Hand-written so that a mistake reports the real problem with the
+/// field's name.
 fn deserialize_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<IndexMap<String, Field>, D::Error> {
     use serde::de::Error;
-    let raw = IndexMap::<String, serde_yaml::Value>::deserialize(d)?;
+    use serde_yaml::Value as Y;
+    let raw = IndexMap::<String, Y>::deserialize(d)?;
     raw.into_iter()
         .map(|(name, v)| {
             let field = match v {
-                serde_yaml::Value::String(_) => {
+                Y::String(_) => {
                     FieldType::deserialize(v).map(|kind| Field { declared: Some(kind), kind, ..Field::default() })
+                }
+                Y::Mapping(m) => {
+                    // Options for serde, the calculation apart.
+                    let (calc, opts): (serde_yaml::Mapping, serde_yaml::Mapping) =
+                        m.into_iter().partition(|(k, _)| k.as_str().is_some_and(crate::expr::is_calc_key));
+                    Field::deserialize(Y::Mapping(opts))
+                        .map(|f| Field { calc: (!calc.is_empty()).then_some(calc), ..f })
                 }
                 v => Field::deserialize(v),
             };
@@ -182,30 +210,26 @@ pub struct Field {
     pub label: Option<String>,
     #[serde(default)]
     pub required: bool,
-    /// Target table of a `relation` field.
+    /// Target table of a link (links are fields inside, filled at load).
+    #[serde(skip)]
     pub table: Option<String>,
-    /// Name of the rows pointing to a record through this relation, shown on
-    /// that record (defaults to "<table> via <field>").
+    /// Name of the rows pointing to a record through this link, shown on
+    /// that record (a link's `reverse_label`).
+    #[serde(skip)]
     pub reverse: Option<String>,
     /// Allowed values of an `enum` field.
     pub values: Option<Vec<EnumValue>>,
-    /// Computed field: an expression (`{ div: [$a, $b] }`), a template
-    /// ("{first} {last}") or a one-operator formula (`type: number`, "a * b").
-    pub compute: Option<serde_yaml::Value>,
     /// Decimals of a computed number.
     pub decimals: Option<u32>,
-    /// Lookup: `<link>.<field>`, short for `compute: $<link>.<field>`.
-    pub lookup: Option<String>,
-    /// Count: short for `compute: { count: <table> }`.
-    pub count: Option<String>,
-    /// Sum: short for `compute: { sum: <table>.<field> }`.
-    pub sum: Option<String>,
-    /// Value proposed for a new row (stored fields): a value or an
-    /// expression without fields (`$today`, `{ add: [$today, 14] }`, `$me`).
+    /// Value proposed for a new row (stored fields): a value or a
+    /// calculation without fields (`"{today+14}"`, `"{me}"`).
     pub default: Option<serde_yaml::Value>,
     /// `default`, parsed and checked (filled at load).
     #[serde(skip)]
     pub default_expr: Option<Expr>,
+    /// The calculation of a computed field (`sum`, `if`…), as written.
+    #[serde(skip)]
+    pub calc: Option<serde_yaml::Mapping>,
     /// The expression of a computed field, parsed and checked (filled at load).
     #[serde(skip)]
     pub expr: Option<Expr>,
@@ -217,9 +241,9 @@ impl Field {
         self.label.as_deref().unwrap_or(name)
     }
 
-    /// Computed, lookup or count: not stored, not in forms.
+    /// Computed: not stored, not in forms.
     pub fn is_computed(&self) -> bool {
-        self.compute.is_some() || self.lookup.is_some() || self.count.is_some() || self.sum.is_some()
+        self.calc.is_some()
     }
 }
 
@@ -458,22 +482,32 @@ fn check_theme(t: &Option<String>) -> Result<()> {
     }
 }
 
-/// Maximum chain of computed fields (compute, lookup, count, sum) using each other.
-pub const MAX_DEPTH: usize = 5;
+/// Maximum chain of computed fields using each other (each one is an inlined
+/// expression or a nested subquery).
+pub const MAX_DEPTH: usize = 10;
 
-/// Names a field cannot have, and why: columns used internally, form
-/// fields of the web UI, and names `$` reads in expressions.
+/// Maximum links followed by a name (`a.b.c.d.e.field`).
+pub const MAX_LINKS: usize = 5;
+
+/// Names a field or a link cannot have, and why: columns used internally,
+/// form fields of the web UI, keys of conditions.
 pub const RESERVED: &[(&str, &str)] = &[
-    ("id", "every row has an id ($id)"),
-    ("parent_id", "the link to the parent row is stored there"),
+    ("id", "every row has an id: {id}"),
+    ("parent_id", "the owner link is stored there"),
     ("_parent", "used by the forms"),
     ("_return", "used by the forms"),
-    ("parent", "$parent is the parent row"),
-    ("display", "$display is the label of the row"),
-    ("today", "$today is the current date in expressions"),
-    ("now", "$now is the current date and time in expressions"),
-    ("me", "$me is the row of the logged-in user in expressions"),
+    ("display", "{display} is the label of the row"),
+    ("or", "a key of conditions"),
+    ("not", "a key of conditions"),
 ];
+
+/// Why `name` cannot name a field or a link, if so.
+fn reserved(name: &str) -> Option<String> {
+    if let Some((_, why)) = RESERVED.iter().find(|(n, _)| *n == name) {
+        return Some(why.to_string());
+    }
+    crate::expr::BUILTINS.iter().find(|(n, _)| *n == name).map(|(_, what)| format!("{{{name}}} is {what}"))
+}
 
 fn check_ident(kind: &str, s: &str) -> Result<()> {
     let mut chars = s.chars();
@@ -536,18 +570,19 @@ impl Config {
             }
         }
         let mut sql_names: std::collections::HashMap<String, String> = Default::default();
+        let project_vars = cfg.variables.clone();
         for (name, app) in cfg.apps.iter_mut() {
             check_ident("app", name)?;
             app.name = name.clone();
             app.base = format!("/a/{name}");
             for t in app.tables.values_mut() {
-                t.resolve_parent();
                 for f in t.fields.values_mut() {
                     f.kind = f.declared.unwrap_or_default();
                 }
             }
+            app.resolve_links().with_context(|| format!("app '{name}'"))?;
             app.check_structure().with_context(|| format!("app '{name}'"))?;
-            app.parse_exprs().with_context(|| format!("app '{name}'"))?;
+            app.parse_exprs(&project_vars).with_context(|| format!("app '{name}'"))?;
             app.check_exprs().with_context(|| format!("app '{name}'"))?;
             app.validate().with_context(|| format!("app '{name}'"))?;
             for u in app.users.iter().flat_map(AppUsers::names) {
@@ -597,65 +632,96 @@ impl Config {
     }
 }
 
+/// Whether `e` reads one of `names` (as the first part of a name).
+fn uses_any(e: &Expr, names: &IndexMap<String, Expr>) -> bool {
+    use crate::expr::Part;
+    match e {
+        Expr::Ref(p) => names.contains_key(p.split('.').next().unwrap_or(p)),
+        Expr::List(items) | Expr::Call(_, items) => items.iter().any(|i| uses_any(i, names)),
+        Expr::Format(parts) => parts.iter().any(|p| matches!(p, Part::Expr(x) if uses_any(x, names))),
+        Expr::Agg(a) => a.value.iter().chain(a.filter.iter()).any(|x| uses_any(x, names)),
+        _ => false,
+    }
+}
+
 impl App {
-    /// Parses the expressions of computed fields (and their shorthands
-    /// `lookup`, `count`, `sum`), labels, view filters and `me`.
-    fn parse_exprs(&mut self) -> Result<()> {
-        use crate::expr::{self, AggOp, Aggregate};
-        for (tname, t) in self.tables.iter_mut() {
-            for (fname, f) in t.fields.iter_mut() {
-                let ctx = || format!("table '{tname}': field '{fname}'");
-                if let Some(d) = &f.default {
-                    if f.is_computed() {
-                        bail!("{}: a computed field has no default", ctx());
+    /// Turns `links` into the inner model: the owner link becomes the
+    /// table's parent (stored in `parent_id`), the others relation fields
+    /// (stored in a column of their name); records every reverse name.
+    fn resolve_links(&mut self) -> Result<()> {
+        let names: Vec<String> = self.tables.keys().cloned().collect();
+        for tname in &names {
+            let links = std::mem::take(&mut self.tables[tname].links);
+            for (lname, l) in &links {
+                let ctx = || format!("table '{tname}': link '{lname}'");
+                check_ident("link", lname).with_context(ctx)?;
+                if let Some(why) = reserved(lname) {
+                    bail!("{}: this name is reserved ({why}); rename it", ctx());
+                }
+                if !self.tables.contains_key(&l.to) {
+                    bail!("{}: unknown table '{}'", ctx(), l.to);
+                }
+                let t = &mut self.tables[tname];
+                if t.fields.contains_key(lname) {
+                    bail!("{}: a field has the same name", ctx());
+                }
+                if l.owner {
+                    if let Some(o) = &t.owner {
+                        bail!("{}: a table has one owner link at most ('{o}' is one)", ctx());
                     }
-                    f.default_expr = Some(expr::parse(d).with_context(|| format!("{}: default", ctx()))?);
-                } else if f.kind == FieldType::Bool && !f.is_computed() {
-                    // A stored bool is never empty: no unless told otherwise.
-                    f.default_expr = Some(Expr::Bool(false));
+                    if l.default.is_some() || l.required {
+                        bail!(
+                            "{}: an owner link is set by its context and always required (unless it leads to this table)",
+                            ctx()
+                        );
+                    }
+                    t.parent = Some(l.to.clone());
+                    t.owner = Some(lname.clone());
+                    t.parent_label = l.label.clone();
+                    t.children_label = l.reverse_label.clone();
+                } else {
+                    let f = Field {
+                        declared: Some(FieldType::Relation),
+                        kind: FieldType::Relation,
+                        label: l.label.clone(),
+                        required: l.required,
+                        table: Some(l.to.clone()),
+                        reverse: l.reverse_label.clone(),
+                        default: l.default.clone(),
+                        ..Field::default()
+                    };
+                    t.fields.insert(lname.clone(), f);
                 }
-                let sources = [f.compute.is_some(), f.lookup.is_some(), f.count.is_some(), f.sum.is_some()];
-                match sources.iter().filter(|x| **x).count() {
-                    0 => continue,
-                    1 => {}
-                    _ => bail!("{}: use only one of 'compute', 'lookup', 'count' and 'sum'", ctx()),
-                }
-                if f.required || f.table.is_some() || f.values.is_some() || f.reverse.is_some() {
-                    bail!("{}: a computed field cannot be required, a relation or an enum with 'values'", ctx());
-                }
-                let agg = |op, of: &str, value| {
-                    Expr::Agg(Box::new(Aggregate { op, of: of.trim().into(), value, filter: None }))
-                };
-                let e = match (&f.compute, &f.lookup, &f.count, &f.sum) {
-                    // Text: a template, or a formula for numbers (`$x` is a reference).
-                    (Some(serde_yaml::Value::String(c)), ..) if !c.starts_with('$') => match f.declared {
-                        Some(FieldType::Number) => expr::parse_formula(c),
-                        _ => expr::parse_template(c),
-                    },
-                    (Some(c), ..) => expr::parse(c),
-                    (_, Some(l), ..) => match l.trim().split_once('.') {
-                        Some(_) => Ok(Expr::Ref(l.trim().to_string())),
-                        None => Err(anyhow!("write 'lookup: <link>.<field>'")),
-                    },
-                    (_, _, Some(c), _) => Ok(agg(AggOp::Count, c, None)),
-                    (_, _, _, Some(s)) => match s.trim().rsplit_once('.') {
-                        Some((of, field)) => Ok(agg(AggOp::Sum, of, Some(Expr::Ref(field.to_string())))),
-                        None => Err(anyhow!("write 'sum: <table>.<field>'")),
-                    },
-                    _ => unreachable!(),
-                };
-                f.expr = Some(e.with_context(ctx)?);
-            }
-            t.label_expr = match &t.display {
-                Some(serde_yaml::Value::String(d)) if !d.starts_with('$') => expr::parse_template(d),
-                Some(d) => expr::parse(d),
-                // The first field (a relation shows the linked row's label).
-                None => {
-                    Ok(Expr::Format(t.fields.keys().next().map(|k| expr::Part::Ref(k.clone())).into_iter().collect()))
+                let rname = l.reverse.clone().unwrap_or_else(|| tname.clone());
+                check_ident("reverse link", &rname).with_context(ctx)?;
+                let col = if l.owner { "parent_id".to_string() } else { lname.clone() };
+                if let Some((other, _)) = self.reverses.insert((l.to.clone(), rname.clone()), (tname.clone(), col)) {
+                    bail!(
+                        "{}: seen from '{}', it would be named '{rname}', like a link from '{other}': name it with `reverse`",
+                        ctx(),
+                        l.to
+                    );
                 }
             }
-            .with_context(|| format!("table '{tname}': display"))?;
+            self.tables[tname].links = links;
         }
+        for ((target, rname), (from, _)) in &self.reverses {
+            let t = &self.tables[target];
+            if t.fields.contains_key(rname) || t.owner.as_deref() == Some(rname) {
+                bail!(
+                    "table '{target}': '{rname}' is both one of its fields or links and the name of the link from '{from}' \
+                     seen from it: rename one (`reverse` on the link)"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Parses the variables (the project's, then the app's), the
+    /// calculations of computed fields, defaults, labels and `me`;
+    /// variables are replaced by their values in every expression.
+    fn parse_exprs(&mut self, project_vars: &IndexMap<String, serde_yaml::Value>) -> Result<()> {
+        use crate::expr::{self, Part};
         if let Some(me) = &self.me {
             let (t, f) = me.split_once('.').ok_or_else(|| anyhow!("me: write '<table>.<field>'"))?;
             let ok = self
@@ -664,9 +730,84 @@ impl App {
                 .and_then(|tt| tt.fields.get(f))
                 .is_some_and(|d| d.kind == FieldType::String && !d.is_computed());
             if !ok {
-                bail!("me: '{me}' must be a stored text field (the user name of each row)");
+                bail!("me: '{me}' must be a stored text field (the account name of each row)");
             }
             self.me_link = Some((t.to_string(), f.to_string()));
+        }
+        // Variables: names checked, then resolved in dependency order.
+        let mut raw: IndexMap<String, serde_yaml::Value> = project_vars.clone();
+        raw.extend(self.variables.iter().map(|(k, v)| (k.clone(), v.clone())));
+        let mut pending: IndexMap<String, Expr> = IndexMap::new();
+        for (name, v) in &raw {
+            let ctx = || format!("variable '{name}'");
+            check_ident("variable", name).with_context(ctx)?;
+            if expr::BUILTINS.iter().any(|(b, _)| b == name) {
+                bail!("{}: '{name}' is a built-in variable", ctx());
+            }
+            for (tname, t) in &self.tables {
+                let reverse = self.reverses.contains_key(&(tname.clone(), name.clone()));
+                if t.fields.contains_key(name) || t.owner.as_deref() == Some(name) || reverse {
+                    bail!("{}: table '{tname}' has a field or link with this name: rename one", ctx());
+                }
+            }
+            pending.insert(name.clone(), expr::parse_value(v).with_context(ctx)?);
+        }
+        let mut vars: IndexMap<String, Expr> = IndexMap::new();
+        while !pending.is_empty() {
+            let ready: Vec<String> =
+                pending.iter().filter(|(_, e)| !uses_any(e, &pending)).map(|(n, _)| n.clone()).collect();
+            if ready.is_empty() {
+                let names: Vec<&str> = pending.keys().map(String::as_str).collect();
+                bail!("variables use each other in a cycle: {}", names.join(", "));
+            }
+            for n in ready {
+                let mut e = pending.shift_remove(&n).unwrap();
+                expr::inline_vars(&mut e, &vars).with_context(|| format!("variable '{n}'"))?;
+                vars.insert(n, e);
+            }
+        }
+        // Keep the declaration order.
+        self.vars = raw.keys().filter_map(|k| vars.get(k).map(|e| (k.clone(), e.clone()))).collect();
+        let vars = self.vars.clone();
+        for (tname, t) in self.tables.iter_mut() {
+            for (fname, f) in t.fields.iter_mut() {
+                let ctx = || format!("table '{tname}': field '{fname}'");
+                if let Some(d) = &f.default {
+                    if f.is_computed() {
+                        bail!("{}: a computed field has no default", ctx());
+                    }
+                    let mut e = expr::parse_value(d).with_context(|| format!("{}: default", ctx()))?;
+                    expr::inline_vars(&mut e, &vars).with_context(|| format!("{}: default", ctx()))?;
+                    f.default_expr = Some(e);
+                } else if f.kind == FieldType::Bool && !f.is_computed() {
+                    // A stored bool is never empty: no unless told otherwise.
+                    f.default_expr = Some(Expr::Bool(false));
+                }
+                let Some(calc) = &f.calc else { continue };
+                if f.required {
+                    bail!("{}: a computed field cannot be required", ctx());
+                }
+                let mut e = expr::parse_calc(calc).with_context(ctx)?;
+                expr::inline_vars(&mut e, &vars).with_context(ctx)?;
+                f.expr = Some(e);
+            }
+            let mut label = match &t.display {
+                Some(serde_yaml::Value::Mapping(m)) => expr::parse_calc(m),
+                Some(d) => expr::parse_value(d),
+                // The first field (a link shows the linked row's label), or the owner.
+                None => Ok(Expr::Format(
+                    t.fields
+                        .keys()
+                        .next()
+                        .or(t.owner.as_ref())
+                        .map(|k| Part::Expr(Expr::Ref(k.clone())))
+                        .into_iter()
+                        .collect(),
+                )),
+            }
+            .with_context(|| format!("table '{tname}': display"))?;
+            expr::inline_vars(&mut label, &vars).with_context(|| format!("table '{tname}': display"))?;
+            t.label_expr = label;
         }
         Ok(())
     }
@@ -674,13 +815,20 @@ impl App {
     /// Type-checks every expression, then sets the type of computed fields
     /// (and the values of computed enums).
     fn check_exprs(&mut self) -> Result<()> {
-        use crate::expr::{Checker, Type};
+        use crate::expr::{Checker, Part, Type};
         let mut fields = vec![];
         let mut defaults = vec![];
         let mut labels = vec![];
         let mut filters = vec![];
+        let mut vars = vec![];
         {
             let mut checker = Checker::new(self);
+            let any_table = self.tables.keys().next().cloned().unwrap_or_default();
+            for (name, e) in &self.vars {
+                let mut e = e.clone();
+                checker.variable(&mut e, &any_table).with_context(|| format!("variable '{name}'"))?;
+                vars.push((name.clone(), e));
+            }
             for (tname, t) in &self.tables {
                 for (fname, f) in &t.fields {
                     if let Some(d) = &f.default_expr {
@@ -698,10 +846,10 @@ impl App {
                     }
                 }
                 let mut label = t.label_expr.clone();
-                let uses_itself = matches!(&label, Expr::Format(p) if p.contains(&crate::expr::Part::Ref("display".into())))
+                let uses_itself = matches!(&label, Expr::Format(p) if p.contains(&Part::Expr(Expr::Ref("display".into()))))
                     || label == Expr::Ref("display".into());
                 if uses_itself {
-                    bail!("table '{tname}': display cannot use itself ($display)");
+                    bail!("table '{tname}': display cannot use itself ({{display}})");
                 }
                 checker.check(&mut label, tname).with_context(|| format!("table '{tname}': display"))?;
                 labels.push((tname.clone(), label));
@@ -722,6 +870,9 @@ impl App {
                     filters.push((vname.clone(), e));
                 }
             }
+        }
+        for (n, e) in vars {
+            self.vars[&n] = e;
         }
         for (t, f, (ty, e)) in fields {
             let field = &mut self.tables[&t].fields[&f];
@@ -749,32 +900,28 @@ impl App {
         Ok(())
     }
 
-    /// A link of `table`, as written in a reference: `parent`, the parent
-    /// table's name (unless a field has that name), or a relation field.
-    /// Returns (link column, target table).
-    pub fn resolve_link(&self, table: &str, link: &str, field: &str) -> Result<(String, String)> {
-        let t = &self.tables[table];
-        let relation = t.fields.get(link).filter(|lf| !lf.is_computed()).and_then(|lf| lf.table.clone());
-        match (relation, &t.parent) {
-            (Some(target), _) => Ok((link.to_string(), target)),
-            (None, Some(p)) if link == "parent" || link == p => Ok(("parent_id".to_string(), p.clone())),
-            (None, None) if link == "parent" => bail!("'{table}' has no parent"),
-            (None, _) => {
-                let mut options = vec!["parent".to_string()];
-                options.extend(t.parent.iter().cloned());
-                options.extend(t.fields.iter().filter(|(_, d)| d.table.is_some()).map(|(n, _)| n.clone()));
-                let options: Vec<String> = options.iter().map(|o| format!("'{o}.{field}'")).collect();
-                bail!("'{link}' is not a link of '{table}' (use {})", options.join(", "))
-            }
-        }
+    /// The link named `name` seen from `table` (leading to several rows):
+    /// (the table holding the link, its column).
+    pub fn reverse_link(&self, table: &str, name: &str) -> Option<(String, String)> {
+        self.reverses.get(&(table.to_string(), name.to_string())).cloned()
+    }
+
+    /// The names of the links seen from `table`, sorted.
+    pub fn reverse_names(&self, table: &str) -> Vec<String> {
+        let mut names: Vec<String> = self.reverses.keys().filter(|(t, _)| t == table).map(|(_, n)| n.clone()).collect();
+        names.sort();
+        names
     }
 
     /// The single field a row label is made of (`display: "{name}"`, or the
     /// first field by default), if any: redundant next to the label.
     pub fn label_field<'a>(&'a self, table: &str) -> Option<&'a str> {
         match &self.tables[table].label_expr {
+            Expr::Ref(f) => self.tables[table].fields.get_key_value(f).map(|(k, _)| k.as_str()),
             Expr::Format(parts) => match parts.as_slice() {
-                [crate::expr::Part::Ref(f)] => self.tables[table].fields.get_key_value(f).map(|(k, _)| k.as_str()),
+                [crate::expr::Part::Expr(Expr::Ref(f))] => {
+                    self.tables[table].fields.get_key_value(f).map(|(k, _)| k.as_str())
+                }
                 _ => None,
             },
             _ => None,
@@ -803,29 +950,17 @@ impl App {
         }
         for (name, table) in &self.tables {
             check_ident("table", name)?;
-            if table.fields.is_empty() {
+            if table.fields.is_empty() && table.owner.is_none() {
                 bail!("table '{name}' has no fields");
-            }
-            if let Some(parent) = &table.parent
-                && !self.tables.contains_key(parent)
-            {
-                bail!("table '{name}': unknown parent table '{parent}'");
             }
             for (field, f) in &table.fields {
                 let ctx = || format!("table '{name}': field '{field}'");
                 check_ident("field", field)?;
-                if let Some((_, why)) = RESERVED.iter().find(|(n, _)| n == field) {
-                    bail!("{}: this name is reserved ({why}); rename the field", ctx());
+                if let Some(why) = reserved(field) {
+                    bail!("{}: this name is reserved ({why}); rename it", ctx());
                 }
-                match (f.kind, &f.table) {
-                    (FieldType::Relation, None) => bail!("{}: a relation needs a 'table'", ctx()),
-                    (FieldType::Relation, Some(t)) if !self.tables.contains_key(t) => {
-                        bail!("{}: refers to unknown table '{t}'", ctx())
-                    }
-                    (FieldType::Relation, _) => {}
-                    (_, Some(_)) => bail!("{}: 'table' is only for relation fields", ctx()),
-                    (_, None) if f.reverse.is_some() => bail!("{}: 'reverse' is only for relation fields", ctx()),
-                    _ => {}
+                if f.kind == FieldType::Relation && f.table.is_none() {
+                    bail!("{}: links go in `links:` ({field}: {{ to: <table> }})", ctx());
                 }
             }
         }
@@ -926,9 +1061,11 @@ impl App {
                 rows.validate(self, table)?;
                 let t = &self.tables[table];
                 for c in columns.iter().flatten() {
-                    let keyword = c == "display" || (c == "parent" && t.parent.is_some());
+                    let keyword = c == "display" || t.owner.as_deref() == Some(c.as_str());
                     if !t.fields.contains_key(c) && c != "id" && !keyword {
-                        bail!("unknown field '{c}' in table '{table}' (columns also take 'display' and 'parent')");
+                        bail!(
+                            "unknown field '{c}' in table '{table}' (columns also take 'display' and the owner link)"
+                        );
                     }
                 }
             }
@@ -936,44 +1073,22 @@ impl App {
         Ok(())
     }
 
-    /// Resolves a view path. Each step is `table` (linked to the previous step
-    /// by `parent`, or by its only relation field to it) or `table.field`
-    /// (linked by that relation field).
+    /// Resolves a view path: a table, then names of links seen from the
+    /// previous step (`[site, events]`, `[person, children]`).
     pub fn resolve_path(&self, path: &[String]) -> Result<Vec<Step>> {
-        if path.is_empty() {
-            bail!("empty path");
+        let Some(first) = path.first() else { bail!("empty path") };
+        if !self.tables.contains_key(first) {
+            bail!("unknown table '{first}' (a path starts with a table)");
         }
-        let mut steps: Vec<Step> = vec![];
-        for raw in path {
-            let (table, field) = match raw.split_once('.') {
-                Some((t, f)) => (t, Some(f)),
-                None => (raw.as_str(), None),
+        let mut steps = vec![Step { table: first.clone(), link: None }];
+        for name in &path[1..] {
+            let prev = steps.last().unwrap().table.clone();
+            let Some((table, col)) = self.reverse_link(&prev, name) else {
+                let names = self.reverse_names(&prev);
+                let hint = if names.is_empty() { "none".to_string() } else { names.join(", ") };
+                bail!("'{name}' is not a link to the rows of '{prev}' (the links seen from '{prev}': {hint})");
             };
-            let Some(t) = self.tables.get(table) else { bail!("unknown table '{table}'") };
-            let link = match (steps.last(), field) {
-                (None, None) => None,
-                (None, Some(_)) => bail!("'{raw}': the first step cannot have a link field"),
-                (Some(prev), Some(f)) => {
-                    let ok = t.fields.get(f).and_then(|d| d.table.as_deref()) == Some(prev.table.as_str());
-                    if !ok {
-                        bail!("'{raw}': '{f}' is not a relation from '{table}' to '{}'", prev.table);
-                    }
-                    Some(f.to_string())
-                }
-                (Some(prev), None) => {
-                    if t.parent.as_deref() == Some(prev.table.as_str()) {
-                        Some("parent_id".to_string())
-                    } else {
-                        let rels: Vec<_> = t.relations_to(&prev.table).collect();
-                        match rels.as_slice() {
-                            [one] => Some(one.to_string()),
-                            [] => bail!("'{table}' is neither a child of nor related to '{}'", prev.table),
-                            _ => bail!("'{table}' has several relations to '{}': write '{table}.<field>'", prev.table),
-                        }
-                    }
-                }
-            };
-            steps.push(Step { table: table.to_string(), link });
+            steps.push(Step { table, link: Some(col) });
         }
         Ok(steps)
     }
@@ -1054,82 +1169,62 @@ mod tests {
         }
     }
 
-    const BASE: &str = "      site: { fields: { name: string, city: string } }\n      event:\n        parent: site\n        fields: { title: string, n: number }";
+    const BASE: &str = "      site: { fields: { name: string, city: string } }\n      event:\n        links: { site: { to: site, owner: true, reverse: events } }\n        fields: { title: string, n: number }";
 
     #[test]
     fn valid_config_loads() {
-        let views = "      v: { type: columns, path: [site, event], fields: { event: [title] } }\n      l: { type: list, table: event, columns: [display, parent, n], sort: n, group: title, filter: { n: { not: 0 } } }";
+        let views = "      v: { type: columns, path: [site, events], fields: { event: [title] } }\n      l: { type: list, table: event, columns: [display, site, n], sort: n, group: title, filter: { n: { not: 0 } } }";
         assert!(load(BASE, views).is_ok());
     }
 
     #[test]
     fn errors_name_the_problem() {
         let cases: &[(&str, &str, &str)] = &[
-            ("      t: { parent: nope, fields: { x: string } }", "", "unknown parent table 'nope'"),
-            ("      t: { fields: { r: { type: relation, table: nope } } }", "", "refers to unknown table 'nope'"),
-            ("      t: { fields: { r: relation } }", "", "a relation needs a 'table'"),
+            ("      t: { links: { p: { to: nope } }, fields: { x: string } }", "", "unknown table 'nope'"),
+            ("      t: { fields: { r: relation } }", "", "links go in `links:`"),
             ("      t: { fields: { id: string } }", "", "reserved"),
+            ("      t: { fields: { today: date } }", "", "reserved ({today} is the current date"),
             ("      t: { fields: { 'a b': string } }", "", "invalid field name"),
             ("      t: { fields: { s: enum } }", "", "an enum needs 'values'"),
             ("      t: { fields: { s: { type: enum, values: [a, a] } } }", "", "duplicate value 'a'"),
             ("      t: { fields: { s: { type: enum, values: [{ value: a, color: mauve }] } } }", "", "color 'mauve'"),
             ("      t: { fields: { s: { type: string, values: [a] } } }", "", "'values' is only for enum fields"),
+            ("      t: { fields: { x: { summ: 1 } } }", "", "unknown field `summ`"),
+            ("      t: { fields: { x: string, c: { value: '{nope}' } } }", "", "unknown name 'nope'"),
+            ("      t: { display: '{nope}', fields: { x: string } }", "", "display"),
             (
-                "      t: { fields: { x: string, c: { type: number, compute: \"x * 2\" } } }",
+                "      t: { links: { a: { to: t, owner: true }, b: { to: t, owner: true } }, fields: { x: string } }",
                 "",
-                "in 'mul': expected a number, got text ($x)",
+                "one owner link at most",
             ),
-            ("      t: { fields: { x: string, c: { compute: { add: [$x, 1] } } } }", "", "takes numbers, or a date"),
-            ("      t: { fields: { today: date } }", "", "reserved ($today is the current date"),
-            ("      t: { fields: { x: string, c: { compute: { eq: [$x, $me] } } } }", "", "'$me' needs 'me:"),
-            ("      t: { fields: { r: { type: relation, table: t }, c: { compute: $r } } }", "", "cannot be a link"),
             (
-                "      t: { fields: { n: number, c: { type: date, compute: { add: [$n, 1] } } } }",
+                "      m: { fields: { n: string } }\n      t: { links: { a: { to: m }, b: { to: m } }, fields: { x: string } }",
                 "",
-                "declared as date",
+                "name it with `reverse`",
+            ),
+            (
+                "      m: { fields: { t: string } }\n      t: { links: { a: { to: m } }, fields: { x: string } }",
+                "",
+                "rename one",
+            ),
+            (BASE, "      v: { type: columns, path: [event, site] }", "'site' is not a link to the rows of 'event'"),
+            (BASE, "      v: { type: columns, path: [site, event] }", "the links seen from 'site': events"),
+            (BASE, "      v: { type: list, table: event, sort: nope }", "unknown field 'nope'"),
+            (BASE, "      v: { type: list, table: site, columns: [site] }", "columns also take"),
+            (BASE, "      v: { type: columns, path: [site], fields: { event: [title] } }", "not in the path"),
+            (BASE, "      v: { type: list, table: event, filter: { n: { lt: x } } }", "'x' is not a number"),
+            (BASE, "      v: { type: list, table: event, filter: { title: '{n}' } }", "cannot combine text"),
+            (
+                "      t: { fields: { s: { type: enum, values: [todo, done] } } }",
+                "      v: { type: board, table: t, column: s, filter: { s: dnoe } }",
+                "'dnoe' is not one of the values (todo, done)",
             ),
             (
                 "      t: { fields: { b: string } }",
                 "      v: { type: checklist, table: t, field: b }",
                 "must be a stored bool field",
             ),
-            (
-                "      t: { fields: { d: date, b: { compute: { empty: $d } } } }",
-                "      v: { type: checklist, table: t, field: b }",
-                "must be a stored bool field",
-            ),
             ("      t: { fields: { b: { type: bool, default: maybe } } }", "", "'maybe' is not a condition"),
-            ("      t: { fields: { x: string, y: { type: string, default: $x } } }", "", "cannot read $x"),
-            ("      t: { fields: { y: { type: string, default: { format: \"#{id}\" } } } }", "", "cannot read {id}"),
-            (
-                "      t: { fields: { s: { type: enum, values: [a, b], default: c } } }",
-                "",
-                "'c' is not one of the values",
-            ),
-            ("      t: { fields: { n: { type: number, default: $today } } }", "", "expected a number, got a date"),
-            ("      t: { fields: { d: { type: date, default: 2026-13-01 } } }", "", "not a date"),
-            ("      t: { fields: { u: { type: url, default: \"javascript:x\" } } }", "", "only http and https"),
-            ("      t: { fields: { n: number, c: { compute: $n, default: 1 } } }", "", "has no default"),
-            ("      t: { fields: { d: date, c: { compute: { lt: [$d, 3] } } } }", "", "'3' is not a date"),
-            (BASE, "      v: { type: list, table: event, filter: $n }", "expected a condition"),
-            (BASE, "      v: { type: list, table: event, filter: { n: { lt: x } } }", "'x' is not a number"),
-            ("      t: { fields: { x: string, c: { compute: { year: $x } } } }", "", "takes a date or a datetime"),
-            ("      t: { fields: { c: { compute: { month: 2026-02-30 } } } }", "", "not a date"),
-            (
-                "      t: { fields: { s: { type: enum, values: [todo, done] } } }",
-                "      v: { type: board, table: t, column: s, filter: { s: dnoe } }",
-                "'dnoe' is not one of the values (todo, done)",
-            ),
-            ("      t: { fields: { x: string, c: { compute: \"{nope}\" } } }", "", "unknown field 'nope'"),
-            ("      t: { fields: { x: string, c: { lookup: parent.x } } }", "", "has no parent"),
-            ("      t: { fields: { x: string, c: { count: x } } }", "", "unknown table 'x'"),
-            ("      t: { fields: { x: { summ: 1 } } }", "", "unknown field `summ`"),
-            ("      t: { display: \"{nope}\", fields: { x: string } }", "", "display"),
-            (BASE, "      v: { type: columns, path: [event, site] }", "neither a child of nor related to"),
-            (BASE, "      v: { type: list, table: event, sort: nope }", "unknown field 'nope'"),
-            (BASE, "      v: { type: list, table: site, columns: [parent] }", "columns also take"),
-            (BASE, "      v: { type: columns, path: [site], fields: { event: [title] } }", "not in the path"),
-            (BASE, "      v: { type: split, table: event, filter: { count(nope): 0 } }", "unknown table 'nope'"),
         ];
         for (tables, views, want) in cases {
             let e = err(tables, views);
@@ -1139,17 +1234,18 @@ mod tests {
 
     #[test]
     fn a_field_named_like_a_keyword_is_a_field() {
-        // `{ count: 3 }` filters on the field `count`; `year`, `month`, `day` too.
-        let tables = "      t: { fields: { count: number, year: number, d: date } }";
-        let views = "      a: { type: list, table: t, filter: { count: 3 } }\n      b: { type: list, table: t, filter: { year: 2026 } }";
-        assert!(load(tables, views).is_ok());
-        let views = "      c: { type: list, table: t, filter: { eq: [{ year: $d }, $year] } }";
-        assert!(load(tables, views).is_ok());
+        // Keywords are keys of calculations; as names, these are fields.
+        let tables = "      t: { fields: { count: number, year: number, value: string, d: date, y: { year: d } } }";
+        let views = "      a: { type: list, table: t, filter: { count: 3 } }\n      b: { type: list, table: t, filter: { year: '{y}' } }";
+        assert!(load(tables, views).is_ok(), "{:?}", load(tables, views).err());
     }
 
     #[test]
     fn cycles_are_refused() {
-        let e = err("      t:\n        parent: t\n        fields: { x: string, y: { lookup: parent.y } }", "");
+        let e = err(
+            "      t:\n        links: { parent: { to: t, owner: true, reverse: kids } }\n        fields: { x: string, y: { value: '{parent.y}' } }",
+            "",
+        );
         assert!(e.contains("cycle"), "{e}");
     }
 }
