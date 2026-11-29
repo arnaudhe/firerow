@@ -3,7 +3,7 @@
 <h1 align="center">firerow</h1>
 
 <p align="center">
-A *self-hosted web app for SQLite data*, entirely *described in one YAML file*:<br>
+A <b>self-hosted web app for SQLite data</b>, entirely <b>described in one YAML file</b>:<br>
 schema, relations, computed fields, views, users and look.
 </p>
 
