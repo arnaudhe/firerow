@@ -25,9 +25,12 @@ use crate::db;
 type Rows = Vec<IndexMap<String, Value>>;
 type SeedFile = IndexMap<String, IndexMap<String, Rows>>;
 
-pub fn load(conn: &Connection, cfg: &Config, path: &Path) -> Result<()> {
+/// Loads the seed into the apps whose tables are all empty. Returns the
+/// number of rows inserted, by app.
+pub fn load(conn: &Connection, cfg: &Config, path: &Path) -> Result<Vec<(String, usize)>> {
     let text = std::fs::read_to_string(path).with_context(|| format!("cannot read seed {}", path.display()))?;
     let seed: SeedFile = serde_yaml::from_str(&text).with_context(|| format!("invalid seed {}", path.display()))?;
+    let mut loaded = vec![];
     for (app_name, tables) in &seed {
         let app = cfg.apps.get(app_name).ok_or_else(|| anyhow!("seed: unknown app '{app_name}'"))?;
         if !is_empty(conn, app)? {
@@ -36,9 +39,9 @@ pub fn load(conn: &Connection, cfg: &Config, path: &Path) -> Result<()> {
         let tx = conn.unchecked_transaction()?;
         let n = load_app(&tx, app, tables).with_context(|| format!("seed of app '{app_name}'"))?;
         tx.commit()?;
-        println!("seed: {n} rows inserted into app '{app_name}'");
+        loaded.push((app_name.clone(), n));
     }
-    Ok(())
+    Ok(loaded)
 }
 
 fn is_empty(conn: &Connection, app: &App) -> Result<bool> {
