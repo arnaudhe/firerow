@@ -219,8 +219,12 @@ pub struct Field {
     pub reverse: Option<String>,
     /// Allowed values of an `enum` field.
     pub values: Option<Vec<EnumValue>>,
-    /// Decimals of a computed number.
+    /// Decimals shown for a number (also rounds a computed one).
     pub decimals: Option<u32>,
+    /// How the value is shown in the pages: a text where `{value}` is the
+    /// value (`"{value} €"`); `{{` and `}}` are literal braces. Display
+    /// only: sorting, filters, calculations, forms and the API use the value.
+    pub display: Option<String>,
     /// Value proposed for a new row (stored fields): a value or a
     /// calculation without fields (`{ add: [today, 14] }`, `"{me}"`).
     pub default: Option<serde_yaml::Value>,
@@ -245,6 +249,52 @@ impl Field {
     pub fn is_computed(&self) -> bool {
         self.calc.is_some()
     }
+
+    /// The text shown for a value: numbers with their `decimals`, then the
+    /// `display` template. `text` is the value as text (empty: nothing shown).
+    pub fn shown(&self, text: &str) -> String {
+        if text.is_empty() {
+            return String::new();
+        }
+        let text = match (self.kind, self.decimals, text.parse::<f64>()) {
+            (FieldType::Number, Some(d), Ok(x)) => format!("{x:.*}", d as usize),
+            _ => text.to_string(),
+        };
+        match &self.display {
+            Some(t) => display_template(t, &text).unwrap_or(text),
+            None => text,
+        }
+    }
+}
+
+/// `template` with `{value}` replaced by `value`; `{{` and `}}` are literal
+/// braces. An error names anything else between braces.
+pub fn display_template(template: &str, value: &str) -> Result<String> {
+    let mut out = String::new();
+    let mut rest = template;
+    while !rest.is_empty() {
+        if let Some(r) = rest.strip_prefix("{{") {
+            out.push('{');
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix("}}") {
+            out.push('}');
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix('{') {
+            let Some(end) = r.find('}') else { bail!("unclosed '{{' (write {{{{ for a literal brace)") };
+            if r[..end].trim() != "value" {
+                bail!("'{{{}}}': a field's display only reads {{value}} (the field's value)", &r[..end]);
+            }
+            out.push_str(value);
+            rest = &r[end + 1..];
+        } else if rest.starts_with('}') {
+            bail!("unexpected '}}' (write }}}} for a literal brace)");
+        } else {
+            let c = rest.chars().next().unwrap();
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    Ok(out)
 }
 
 /// An enum value: `draft` or `{ value: draft, label: Draft, color: gray }`.
@@ -982,8 +1032,11 @@ impl App {
     }
 
     fn validate_field(&self, f: &Field) -> Result<()> {
-        if f.decimals.is_some() && !(f.is_computed() && f.kind == FieldType::Number) {
-            bail!("'decimals' is only for computed numbers");
+        if f.decimals.is_some() && f.kind != FieldType::Number {
+            bail!("'decimals' is only for numbers");
+        }
+        if let Some(t) = &f.display {
+            display_template(t, "").context("display")?;
         }
         match (f.kind, &f.values) {
             (FieldType::Enum, None) => bail!("an enum needs 'values'"),
@@ -1225,6 +1278,9 @@ mod tests {
                 "must be a stored bool field",
             ),
             ("      t: { fields: { b: { type: bool, default: maybe } } }", "", "'maybe' is not a condition"),
+            ("      t: { fields: { s: { type: string, decimals: 2 } } }", "", "'decimals' is only for numbers"),
+            ("      t: { fields: { p: { type: number, display: '{price} €' } } }", "", "only reads {value}"),
+            ("      t: { fields: { p: { type: number, display: '{value' } } }", "", "unclosed"),
         ];
         for (tables, views, want) in cases {
             let e = err(tables, views);

@@ -126,7 +126,11 @@ root.querySelectorAll('.tcard').forEach(card => {
     const dir = th.getAttribute('aria-sort') === 'ascending' ? -1 : 1;
     card.querySelectorAll('th').forEach(h => h.removeAttribute('aria-sort'));
     th.setAttribute('aria-sort', dir === 1 ? 'ascending' : 'descending');
-    const key = tr => (tr.children[idx] ? tr.children[idx].textContent : '').trim();
+    // The raw value when the cell has one (a display such as "2.40 €" sorts as 2.4).
+    const key = tr => {
+      const td = tr.children[idx];
+      return td ? (td.dataset.sort ?? td.textContent).trim() : '';
+    };
     rows().sort((a, b) => {
       const x = key(a), y = key(b);
       if (!x || !y) return x ? -1 : (y ? 1 : 0); // empty cells last

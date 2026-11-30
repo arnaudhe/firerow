@@ -60,7 +60,7 @@ apps:
         display: "{year}"
         fields:
           year: { type: number, required: true }
-          budget: number
+          budget: { type: number, display: "{value} €" }   # shown as "180000 €", still a number
           nb_events: { count: events, label: Events }        # through the `year` link of events
           attendance: { sum: events.attendees, label: Attendance }
 

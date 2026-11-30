@@ -176,6 +176,24 @@ async fn every_page_answers() {
     assert_eq!(demo.get("/a/nope", Some(&admin)).await.status, StatusCode::NOT_FOUND);
 }
 
+/// A field's `display` and `decimals` change what pages show, not the value.
+#[tokio::test]
+async fn fields_are_displayed_with_their_format() {
+    let erp = Demo::example("erp");
+    let admin = erp.login("admin").await;
+    let page = erp.get("/a/erp/v/boards?sel=1", Some(&admin)).await.body;
+    assert!(page.contains("5.78 €") && page.contains("2.40 €"), "price and bare price: decimals, then the display");
+    assert!(page.contains(r#"data-sort="1.85""#), "tables sort on the value");
+    // Everything else uses the value.
+    let pcb = erp.api("GET", "/api/erp/pcb/1", None, None).await;
+    assert_eq!(pcb.status, StatusCode::UNAUTHORIZED);
+    let req = Request::get("/api/erp/pcb/1").header(header::COOKIE, &admin).body(Body::empty()).unwrap();
+    let pcb: Value = serde_json::from_str(&erp.send(req).await.body).unwrap();
+    assert_eq!((pcb["fields"]["bare_price"].clone(), pcb["fields"]["price"].clone()), (json!(2.4), json!(5.78)));
+    let form = &page[page.find("Edit record").unwrap()..];
+    assert!(form.contains(r#"value="2.4""#), "forms edit the value");
+}
+
 /// Every example loads, fills itself from its seed, and every page of each of
 /// its apps (overview, views, tables) answers.
 #[tokio::test]

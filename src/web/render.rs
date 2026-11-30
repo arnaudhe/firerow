@@ -22,14 +22,18 @@ pub(super) fn badge(label: &str, color: &str) -> Markup {
 }
 
 /// A field value: enums as colored badges, relations as the referenced row
-/// label (a link when `link` is set), datetimes without seconds.
+/// label (a link when `link` is set), datetimes without seconds; numbers
+/// with their `decimals`, and every visible text through the field's
+/// `display` (`"{value} €"`).
 pub(super) fn value(cfg: &Ctx, table: &str, row: &Row, i: usize, rels: &RelLabels, link: bool) -> Markup {
     use rusqlite::types::Value;
     let v = &row.values[i];
     let f = &cfg.tables[table].fields[i];
+    let shown = |text: &str| f.shown(text);
     match (rels.get(&i), v) {
+        (_, Value::Null) => html! {},
         (Some((target, labels)), Value::Integer(id)) => {
-            let label = labels.get(id).cloned().unwrap_or_else(|| format!("#{id}"));
+            let label = shown(&labels.get(id).cloned().unwrap_or_else(|| format!("#{id}")));
             if link {
                 html! { a href={ (cfg.base) "/t/" (target) "/" (id) } { (label) } }
             } else {
@@ -37,8 +41,8 @@ pub(super) fn value(cfg: &Ctx, table: &str, row: &Row, i: usize, rels: &RelLabel
             }
         }
         (_, Value::Text(t)) if f.kind == FieldType::Enum => match f.option(t) {
-            Some(o) => badge(o.label, o.color),
-            None => badge(t, "gray"),
+            Some(o) => badge(&shown(o.label), o.color),
+            None => badge(&shown(t), "gray"),
         },
         (_, Value::Text(t)) if f.kind == FieldType::Url => {
             // Shown without the scheme and trailing slash, shortened if long.
@@ -48,6 +52,7 @@ pub(super) fn value(cfg: &Ctx, table: &str, row: &Row, i: usize, rels: &RelLabel
             } else {
                 short.to_string()
             };
+            let short = shown(&short);
             // Only http(s) URLs are stored, so the link is safe to follow.
             let safe = t.starts_with("http://") || t.starts_with("https://");
             if link && safe {
@@ -56,11 +61,11 @@ pub(super) fn value(cfg: &Ctx, table: &str, row: &Row, i: usize, rels: &RelLabel
                 html! { span.ext title=(t) { (short) } }
             }
         }
-        (_, Value::Integer(b)) if f.kind == FieldType::Bool => html! { (if *b != 0 { "Yes" } else { "No" }) },
+        (_, Value::Integer(b)) if f.kind == FieldType::Bool => html! { (shown(if *b != 0 { "Yes" } else { "No" })) },
         (_, Value::Text(t)) if f.kind == FieldType::Datetime => {
-            html! { (t.strip_suffix(":00").filter(|s| s.len() == 16).unwrap_or(t)) }
+            html! { (shown(t.strip_suffix(":00").filter(|s| s.len() == 16).unwrap_or(t))) }
         }
-        _ => html! { (db::show(v)) },
+        _ => html! { (shown(&db::show(v))) },
     }
 }
 
@@ -228,7 +233,9 @@ pub(super) fn table_card(
                                                     a href={ (cfg.base) "/t/" (ptable) "/" (pid) } { (plabel) }
                                                 }
                                             },
-                                            Col::Field(i) => td.num[is_num(*i)] { (cell(cfg, table, r, *i, &rels)) },
+                                            Col::Field(i) => td.num[is_num(*i)] data-sort=[is_num(*i).then(|| db::show(&r.values[*i]))] {
+                                                (cell(cfg, table, r, *i, &rels))
+                                            },
                                         }
                                     }
                                     @if let Some((col, back, from)) = unlink {
