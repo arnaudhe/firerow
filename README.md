@@ -399,6 +399,16 @@ active:
   all keys must hold, with `or` and `not`. Link values are ids or `"{me}"`.
 - `group` adds an "All" tab plus one per value, with counts (enum order and
   badges, numbers in order, "None" last). The selected group is in the URL.
+- `totals` adds a row under the table, over the rows shown (the selected
+  group, and what the table's filter leaves): `column: total` or a list.
+  `count` (non-empty values; with `display`, the rows) works on any column,
+  `sum` and `mean` (or `average`) on numbers, `min` and `max` on numbers,
+  dates and datetimes. Sums and means use the field's `decimals` and
+  `display`.
+
+  ```yaml
+  totals: { display: count, amount: [sum, mean], paid: [min, max] }
+  ```
 - In a `list`, `columns` lists fields; the row label and the owner come first
   unless `display` / the owner link's name place (or, if absent, hide) them.
 

@@ -143,8 +143,47 @@ root.querySelectorAll('.tcard').forEach(card => {
   if (filter) filter.addEventListener('input', () => {
     const q = filter.value.trim().toLowerCase();
     rows().forEach(tr => { tr.hidden = q !== '' && !tr.textContent.toLowerCase().includes(q); });
+    totals(card, rows().filter(tr => !tr.hidden));
   });
 });
+}
+
+// The totals row of a list, over the rows left by its filter (computed like
+// the server does: see render::total_line).
+function totals(card, rows) {
+  const foot = card.querySelector('tfoot tr');
+  if (!foot) return;
+  const plain = (x, places) => {
+    let s = x.toFixed(places);
+    if (s.includes('.')) s = s.replace(/0+$/, '').replace(/\.$/, '');
+    return s === '-0' ? '0' : s;
+  };
+  [...foot.children].forEach((td, idx) => td.querySelectorAll('.total').forEach(el => {
+    const raw = c => (c.dataset.sort ?? c.textContent).trim();
+    const cells = rows.map(tr => tr.children[idx]).filter(c => c && raw(c) !== '');
+    const kind = el.dataset.total;
+    let out = '';
+    if (kind === 'count') {
+      out = String(cells.length);
+    } else if (kind === 'sum' || kind === 'mean') {
+      const nums = cells.map(c => Number(raw(c))).filter(n => !isNaN(n));
+      const sum = nums.reduce((a, b) => a + b, 0);
+      if (kind === 'sum' || nums.length) {
+        let s = plain(kind === 'sum' ? sum : sum / nums.length, Number(el.dataset.places));
+        if (el.dataset.decimals) s = Number(s).toFixed(Number(el.dataset.decimals));
+        out = (el.dataset.tpl ?? '\uE000').split('\uE000').join(s);
+      }
+    } else {
+      // min / max: numbers as numbers, dates as text; shows the cell's text.
+      const cmp = (a, b) => {
+        const x = raw(a), y = raw(b), nx = Number(x), ny = Number(y);
+        return !isNaN(nx) && !isNaN(ny) ? nx - ny : x.localeCompare(y);
+      };
+      const best = cells.reduce((a, b) => (a === null || (kind === 'min' ? cmp(b, a) < 0 : cmp(b, a) > 0) ? b : a), null);
+      out = best ? best.textContent.trim() : '';
+    }
+    el.querySelector('.v').textContent = out;
+  }));
 }
 
 initColumns(document);

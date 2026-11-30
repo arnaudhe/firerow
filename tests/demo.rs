@@ -652,3 +652,60 @@ apps:
         assert!(res.body.contains("Kitchen"), "{v}");
     }
 }
+
+/// Totals under a list: over the rows shown (its filter, its group), with
+/// the fields' decimals and display.
+#[tokio::test]
+async fn lists_show_totals() {
+    let demo = Demo::with(
+        r#"
+apps:
+  money:
+    users: { admin: write, user: read }
+    tables:
+      expense:
+        display: "{label}"
+        fields:
+          label: string
+          amount: { type: number, decimals: 2, display: "{value} €" }
+          paid: date
+          kind: { type: enum, values: [food, travel] }
+    views:
+      all:
+        type: list
+        table: expense
+        columns: [display, amount, paid, kind]
+        totals: { display: count, amount: [sum, mean, max], paid: [min, max] }
+        group: kind
+"#,
+        "money:\n  expense:\n    - { label: Lunch, amount: 12.5, paid: 2026-03-02, kind: food }\n    - { label: Train, amount: 80, paid: 2026-02-10, kind: travel }\n    - { label: Dinner, amount: 30, kind: food }\n",
+    );
+    let admin = demo.login("admin").await;
+    let page = demo.get("/a/money/v/all", Some(&admin)).await.body;
+    let foot = &page[page.find("<tfoot>").expect("a totals row")..page.find("</tfoot>").unwrap()];
+    let total = |kind: &str| {
+        let start = foot.find(&format!(r#"data-total="{kind}""#)).unwrap_or_else(|| panic!("{kind}: {foot}"));
+        let v = &foot[start..];
+        let v = &v[v.find(r#"<span class="v">"#).unwrap() + 16..];
+        v[..v.find("</span></div>").unwrap()].to_string()
+    };
+    assert_eq!(total("count"), "3");
+    assert_eq!(total("sum"), "122.50 €");
+    assert_eq!(total("mean"), "40.83 €");
+    // What the page's script needs to compute them again after filtering.
+    assert!(
+        foot.contains("data-total=\"sum\" data-places=\"6\" data-decimals=\"2\" data-tpl=\"\u{e000} €\""),
+        "{foot}"
+    );
+    // Max of the amounts, then min and max of the dates (empty dates skipped).
+    let maxes: Vec<&str> = foot.match_indices(r#"data-total="max""#).map(|(i, _)| &foot[i..]).collect();
+    assert!(maxes[0].contains("80.00 €"), "{foot}");
+    assert!(foot[foot.find(r#"data-total="min""#).unwrap()..].contains("2026-02-10"), "{foot}");
+    assert!(maxes[1].contains("2026-03-02"), "{foot}");
+    // One group: its rows only.
+    let page = demo.get("/a/money/v/all?g=food", Some(&admin)).await.body;
+    let foot = &page[page.find("<tfoot>").unwrap()..];
+    assert!(foot.contains(r#"<span class="k">Total</span> <span class="v">42.50 €</span>"#), "{foot}");
+    // No totals: no row.
+    assert!(!demo.get("/a/money/t/expense", Some(&admin)).await.body.contains("<tfoot>"));
+}

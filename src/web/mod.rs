@@ -16,7 +16,7 @@ use maud::{DOCTYPE, Markup, PreEscaped, html};
 use rusqlite::Connection;
 
 use crate::auth::{self, Sessions};
-use crate::config::{App, Config, FieldType, RowOptions, Step, ViewKind};
+use crate::config::{App, Config, FieldType, RowOptions, Step, Totals, ViewKind};
 use crate::db::{self, Filter, RelLabels, Row};
 
 pub struct AppState {
