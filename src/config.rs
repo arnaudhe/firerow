@@ -397,6 +397,10 @@ pub enum ViewKind {
         table: String,
         /// Fields to show (defaults to all).
         columns: Option<Vec<String>>,
+        /// A row of totals under the table: column → `sum`, `count`, `mean`,
+        /// `min`, `max`, or a list of them.
+        #[serde(default)]
+        totals: IndexMap<String, Totals>,
         #[serde(flatten)]
         rows: RowOptions,
     },
@@ -451,6 +455,78 @@ pub enum ViewKind {
         #[serde(default = "default_depth")]
         max_depth: usize,
     },
+}
+
+/// A total under a column of a `list`, over the rows shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Total {
+    /// Non-empty values (rows, for `display`).
+    Count,
+    Sum,
+    /// Also `average`, `avg`.
+    Mean,
+    Min,
+    Max,
+}
+
+impl Total {
+    /// Its name in the pages.
+    pub fn label(self) -> &'static str {
+        match self {
+            Total::Count => "Count",
+            Total::Sum => "Total",
+            Total::Mean => "Average",
+            Total::Min => "Min",
+            Total::Max => "Max",
+        }
+    }
+
+    /// Its name in the config.
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Total::Count => "count",
+            Total::Sum => "sum",
+            Total::Mean => "mean",
+            Total::Min => "min",
+            Total::Max => "max",
+        }
+    }
+}
+
+/// The totals of one column: `sum`, or `[sum, mean]`.
+#[derive(Debug)]
+pub struct Totals(Vec<Total>);
+
+impl Totals {
+    pub fn list(&self) -> &[Total] {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for Totals {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let one = |v: &serde_yaml::Value| -> Result<Total, D::Error> {
+            Ok(match v.as_str().unwrap_or_default() {
+                "count" => Total::Count,
+                "sum" => Total::Sum,
+                "mean" | "average" | "avg" => Total::Mean,
+                "min" => Total::Min,
+                "max" => Total::Max,
+                _ => {
+                    let v = serde_yaml::to_string(v).unwrap_or_default();
+                    return Err(D::Error::custom(format!(
+                        "unknown total '{}' (count, sum, mean, min or max)",
+                        v.trim()
+                    )));
+                }
+            })
+        };
+        match serde_yaml::Value::deserialize(d)? {
+            serde_yaml::Value::Sequence(l) => l.iter().map(one).collect::<Result<_, _>>().map(Totals),
+            v => Ok(Totals(vec![one(&v)?])),
+        }
+    }
 }
 
 /// Which rows of a table a `list` / `split` view shows, in which order, and
@@ -1115,7 +1191,7 @@ impl App {
                     bail!("'field' must be a stored bool field of '{table}' (type: bool)");
                 }
             }
-            ViewKind::List { table, columns, rows } => {
+            ViewKind::List { table, columns, totals, rows } => {
                 rows.validate(self, table)?;
                 let t = &self.tables[table];
                 for c in columns.iter().flatten() {
@@ -1124,6 +1200,35 @@ impl App {
                         bail!(
                             "unknown field '{c}' in table '{table}' (columns also take 'display' and the owner link)"
                         );
+                    }
+                }
+                for (name, list) in totals {
+                    let shown = match columns {
+                        Some(cols) => cols.contains(name),
+                        None => name == "display" || t.has_name(name),
+                    };
+                    if !shown {
+                        bail!("totals: '{name}' is not a column of the list");
+                    }
+                    let kind = t.fields.get(name).map(|f| f.kind);
+                    for total in list.list() {
+                        let ok = match total {
+                            Total::Count => true,
+                            Total::Sum | Total::Mean => kind == Some(FieldType::Number),
+                            Total::Min | Total::Max => {
+                                matches!(kind, Some(FieldType::Number | FieldType::Date | FieldType::Datetime))
+                            }
+                        };
+                        if !ok {
+                            let needs = match total {
+                                Total::Sum | Total::Mean => "a number field",
+                                _ => "a number, date or datetime field",
+                            };
+                            bail!(
+                                "totals: '{}' needs {needs}, '{name}' is not one (count works on any column)",
+                                total.keyword()
+                            );
+                        }
                     }
                 }
             }
@@ -1231,7 +1336,7 @@ mod tests {
 
     #[test]
     fn valid_config_loads() {
-        let views = "      v: { type: columns, path: [site, events], fields: { event: [title] } }\n      l: { type: list, table: event, columns: [display, site, n], sort: n, group: title, filter: { n: { not: 0 } } }";
+        let views = "      v: { type: columns, path: [site, events], fields: { event: [title] } }\n      l: { type: list, table: event, columns: [display, site, n], sort: n, group: title, filter: { n: { not: 0 } }, totals: { display: count, site: count, n: [sum, average, min, max] } }";
         assert!(load(BASE, views).is_ok());
     }
 
@@ -1269,6 +1374,26 @@ mod tests {
             (BASE, "      v: { type: columns, path: [site, event] }", "the links seen from 'site': events"),
             (BASE, "      v: { type: list, table: event, sort: nope }", "unknown field 'nope'"),
             (BASE, "      v: { type: list, table: site, columns: [site] }", "columns also take"),
+            (
+                BASE,
+                "      v: { type: list, table: event, totals: { title: sum } }",
+                "'sum' needs a number field, 'title'",
+            ),
+            (
+                BASE,
+                "      v: { type: list, table: event, totals: { site: max } }",
+                "'max' needs a number, date or datetime",
+            ),
+            (
+                BASE,
+                "      v: { type: list, table: event, columns: [title], totals: { n: sum } }",
+                "'n' is not a column",
+            ),
+            (
+                BASE,
+                "      v: { type: list, table: event, totals: { n: median } }",
+                "unknown total 'median' (count, sum, mean, min or max)",
+            ),
             (BASE, "      v: { type: columns, path: [site], fields: { event: [title] } }", "not in the path"),
             (BASE, "      v: { type: list, table: event, filter: { n: { lt: x } } }", "'x' is not a number"),
             (BASE, "      v: { type: list, table: event, filter: { title: '{n}' } }", "cannot combine text"),

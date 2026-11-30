@@ -177,6 +177,9 @@ table.grid tbody tr:last-child td { border-bottom:0; }
 table.grid tbody tr { cursor:pointer; transition:background .1s; }
 table.grid tbody tr:hover td { background:var(--bg); }
 table.grid .num { text-align:right; font-variant-numeric:tabular-nums; }
+table.grid tfoot td { border-top:2px solid var(--line); border-bottom:0; font-weight:600; vertical-align:top; }
+table.grid .total { white-space:nowrap; }
+table.grid .total .k { font-size:.68rem; font-weight:650; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
 table.grid td.first a { color:var(--fg); font-weight:600; }
 a.ext { white-space:nowrap; }
 dl.record a.ext { white-space:normal; overflow-wrap:anywhere; }

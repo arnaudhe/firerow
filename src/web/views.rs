@@ -185,8 +185,9 @@ pub(super) async fn view_page(
     let here = return_url(&uri);
     let conn = st.db(viewer.0.as_deref())?;
     let content = match &view.kind {
-        ViewKind::List { table, columns, rows } => {
-            list_view(cfg, &conn, Some(&name), table, columns.as_deref(), Some(rows), q.g.as_deref(), &here)?
+        ViewKind::List { table, columns, totals, rows } => {
+            let list = List { view: &name, columns: columns.as_deref(), totals, rows };
+            list_view(cfg, &conn, table, Some(&list), q.g.as_deref(), &here)?
         }
         ViewKind::Columns { path, fields } => {
             let steps = cfg.resolve_path(path)?;
@@ -222,31 +223,38 @@ pub(super) async fn table_page(
         return not_found("table");
     }
     let conn = st.db(viewer.0.as_deref())?;
-    let content = list_view(cfg, &conn, None, &table, None, None, None, &return_url(&uri))?;
+    let content = list_view(cfg, &conn, &table, None, None, &return_url(&uri))?;
     let title = cfg.table_label(&table);
     let body = html! { h1 { (title) } (error_banner(&q)) (content) };
     Ok(layout(&st.cfg, &viewer, Some(cfg), None, title, body))
 }
 
-/// Flat table of rows.
-#[allow(clippy::too_many_arguments)]
+/// A `list` view: its name, columns, totals and rows.
+pub(super) struct List<'a> {
+    view: &'a str,
+    columns: Option<&'a [String]>,
+    totals: &'a IndexMap<String, Totals>,
+    rows: &'a RowOptions,
+}
+
+/// Flat table of rows: a `list` view, or every row of a table.
 pub(super) fn list_view(
     cfg: &Ctx,
     conn: &Connection,
-    view: Option<&str>,
     table: &str,
-    columns: Option<&[String]>,
-    opts: Option<&RowOptions>,
+    list: Option<&List>,
     group: Option<&str>,
     here: &str,
 ) -> Result<Markup, AppError> {
     let default = RowOptions::default();
-    let opts = opts.unwrap_or(&default);
+    let opts = list.map_or(&default, |l| l.rows);
     let rows = db::fetch_where(conn, cfg, table, Filter::All, opts.expr.as_ref(), opts.sort())?;
-    let base = match view {
-        Some(v) => format!("{}/v/{v}", cfg.base),
+    let base = match list {
+        Some(l) => format!("{}/v/{}", cfg.base, l.view),
         None => format!("{}/t/{table}", cfg.base),
     };
+    let columns = list.and_then(|l| l.columns);
+    let totals = list.map(|l| l.totals).filter(|t| !t.is_empty());
     let grouped = Grouped::new(cfg, conn, table, opts.group.as_deref(), &rows, group)?;
     let bar = grouped.bar(&|g| view_url(&base, g, None));
     let rows = grouped.rows;
@@ -254,7 +262,7 @@ pub(super) fn list_view(
     let title = html! { (cfg.table_label(table)) };
     Ok(html! {
         (bar)
-        (table_card(cfg, conn, table, Some(title), &rows, columns, None, opts.sort(), form, None)?)
+        (table_card(cfg, conn, table, Some(title), &rows, columns, None, opts.sort(), totals, form, None)?)
     })
 }
 

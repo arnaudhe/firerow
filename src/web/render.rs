@@ -170,6 +170,85 @@ pub(super) fn record_fields(cfg: &Ctx, conn: &Connection, table: &str, row: &Row
     })
 }
 
+/// A number for people: at most `places` decimals, without trailing zeros.
+fn plain_number(x: f64, places: usize) -> String {
+    let s = format!("{x:.places$}");
+    let s = if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.') } else { &s };
+    if s == "-0" { "0".to_string() } else { s.to_string() }
+}
+
+/// One total under a column of a list, over `rows`. The page's script
+/// computes it again over the rows left by the table's filter: the element
+/// says how (`data-total`, and for sums and means the field's `decimals`
+/// and `display`, around U+E000).
+fn total_line(cfg: &Ctx, table: &str, c: Col, total: crate::config::Total, rows: &[Row], rels: &RelLabels) -> Markup {
+    use crate::config::Total;
+    use rusqlite::types::Value;
+    let t = &cfg.tables[table];
+    let value_of = |r: &Row| -> Value {
+        match c {
+            Col::Label => Value::Text(r.display()),
+            Col::Parent => r.parent_id.map_or(Value::Null, Value::Integer),
+            Col::Field(i) => r.values[i].clone(),
+        }
+    };
+    let filled: Vec<(&Row, Value)> = rows
+        .iter()
+        .map(|r| (r, value_of(r)))
+        .filter(|(_, v)| !matches!(v, Value::Null) && !matches!(v, Value::Text(s) if s.is_empty()))
+        .collect();
+    let number = |v: &Value| match v {
+        Value::Integer(i) => Some(*i as f64),
+        Value::Real(x) => Some(*x),
+        Value::Text(s) => s.parse().ok(),
+        _ => None,
+    };
+    let field = match c {
+        Col::Field(i) => Some(&t.fields[i]),
+        _ => None,
+    };
+    // Sums and means: the field's decimals and display; the script does the same.
+    let (places, decimals, template) = match (total, field) {
+        (Total::Sum | Total::Mean, Some(f)) => {
+            (Some(if total == Total::Sum { 6 } else { 2 }), f.decimals, Some(f.shown("\u{E000}")))
+        }
+        _ => (None, None, None),
+    };
+    let shown: Markup = match total {
+        Total::Count => html! { (filled.len()) },
+        Total::Sum | Total::Mean => {
+            let nums: Vec<f64> = filled.iter().filter_map(|(_, v)| number(v)).collect();
+            let sum: f64 = nums.iter().sum();
+            let x = if total == Total::Sum { Some(sum) } else { (!nums.is_empty()).then(|| sum / nums.len() as f64) };
+            match (x, field) {
+                (Some(x), Some(f)) => html! { (f.shown(&plain_number(x, places.unwrap_or(2)))) },
+                _ => html! {},
+            }
+        }
+        Total::Min | Total::Max => {
+            // Numbers as numbers, dates and datetimes as their (sortable) text.
+            let key = |v: &Value| (number(v), db::show(v));
+            let best = filled.iter().reduce(|a, b| {
+                let (ka, kb) = (key(&a.1), key(&b.1));
+                let a_first = match (ka.0, kb.0) {
+                    (Some(x), Some(y)) => x <= y,
+                    _ => ka.1 <= kb.1,
+                };
+                if a_first == (total == Total::Min) { a } else { b }
+            });
+            match (best, c) {
+                (Some((r, _)), Col::Field(i)) => value(cfg, table, r, i, rels, false),
+                _ => html! {},
+            }
+        }
+    };
+    html! {
+        div.total data-total=(total.keyword()) data-places=[places] data-decimals=[decimals] data-tpl=[template] {
+            span.k { (total.label()) } " " span.v { (shown) }
+        }
+    }
+}
+
 /// A column of a table card.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Col {
@@ -226,6 +305,7 @@ pub(super) fn table_card(
     columns: Option<&[String]>,
     hide: Option<&str>,
     sort: Option<(&str, bool)>,
+    totals: Option<&IndexMap<String, Totals>>,
     form: Markup,
     // (link column, return url, label of the record the rows are linked to)
     unlink: Option<(&str, &str, &str)>,
@@ -320,6 +400,26 @@ pub(super) fn table_card(
                                     }
                                 }
                             }
+                        }
+                        @if let Some(totals) = totals {
+                            tfoot { tr {
+                                @for c in &cols {
+                                    @let name = match c {
+                                        Col::Label => "display",
+                                        Col::Parent => t.owner.as_deref().unwrap_or_default(),
+                                        Col::Field(i) => field_name(*i),
+                                    };
+                                    @let num = matches!(c, Col::Field(i) if is_num(*i));
+                                    td.num[num] {
+                                        @if let Some(list) = totals.get(name) {
+                                            @for total in list.list() {
+                                                (total_line(cfg, table, *c, *total, rows, &rels))
+                                            }
+                                        }
+                                    }
+                                }
+                                @if unlink.is_some() { td.act {} }
+                            } }
                         }
                     }
                 }
@@ -463,7 +563,7 @@ pub(super) fn record_body(
             (create_form(cfg, conn, child, &fixed, here)?)
         };
         let unlink = db::link_optional(cfg, child, col).then_some((col, here, record_label.as_str()));
-        sections.push(table_card(cfg, conn, child, Some(title), &kids, None, Some(col), None, actions, unlink)?);
+        sections.push(table_card(cfg, conn, child, Some(title), &kids, None, Some(col), None, None, actions, unlink)?);
     }
 
     let label = row.display();

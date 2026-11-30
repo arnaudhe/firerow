@@ -178,6 +178,10 @@ apps:
         sort: starts_at
         desc: true
         group: status             # tabs (a drop-down beyond 7 values)
+        totals:                   # a row under the table, over the rows shown
+          display: count
+          attendees: [sum, mean, max]
+          starts_at: [min, max]
 
       upcoming:
         title: Upcoming

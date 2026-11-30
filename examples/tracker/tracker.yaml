@@ -172,6 +172,7 @@ apps:
         filter: { sprint: null, status: { not: done } }
         sort: priority
         group: project
+        totals: { display: count, points: [sum, mean] }
 
       issues:
         title: All issues
