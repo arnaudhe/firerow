@@ -182,6 +182,18 @@ issue:
 **Enums** take `values`, each `draft` or `{ value: draft, label: Draft, color: gray }`
 (same colors as apps; automatic when omitted).
 
+**Display.** `display` sets how any field is shown in the pages: a text where
+`{value}` is the value (`{{` / `}}` for literal braces); `decimals` shows a
+number with that many decimals (and rounds a computed one). Only the pages
+change: sorting, filters, calculations, grouping, forms and the API use the
+value.
+
+```yaml
+price:  { type: number, decimals: 2, display: "{value} €" }    # 2.40 €
+weight: { type: number, display: "{value} kg" }               # 12 kg
+ref:    { type: string, display: "#{value}" }                 # #A-12
+```
+
 **Links** point each row to (at most) one row of `to` — any table, this one
 included. A link has a **name on each side**: its own (`assignee`, seen from
 an issue) and `reverse` (`assigned`, seen from a member, leading to several

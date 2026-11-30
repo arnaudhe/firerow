@@ -12,7 +12,8 @@
 # to the item. Seen from the item, the reverse link (`used_in…`) leads to its
 # lines: that is what aggregates go through.
 #
-# Costs roll up (components → PCB → assembly → forecast) and needs roll down
+# Prices are numbers shown as "2.40 €" (`decimals`, `display`): they still sort and
+# add up as numbers. Costs roll up (components → PCB → assembly → forecast) and needs roll down
 # (forecasts → assemblies → PCBs → components and parts), all computed live.
 title: ERP
 database: erp.db
@@ -42,7 +43,7 @@ apps:
           category:
             type: enum
             values: [resistor, capacitor, integrated circuit, connector, led, crystal, other]
-          price: { type: number, label: Unit price }
+          price: { type: number, label: Unit price, decimals: 2, display: "{value} €" }
           stock: { type: number, default: 0 }
           stock_min: { type: number, label: Minimum stock }
           # What the forecasts need: Σ (quantity per board × boards needed).
@@ -66,7 +67,7 @@ apps:
           category:
             type: enum
             values: [enclosure, hardware, cable, mechanical, packaging]
-          price: { type: number, label: Unit price }
+          price: { type: number, label: Unit price, decimals: 2, display: "{value} €" }
           stock: { type: number, default: 0 }
           stock_min: { type: number, label: Minimum stock }
           need: { sum: used_in_asm.need, label: Forecast need }
@@ -87,9 +88,9 @@ apps:
           ref: { type: string, required: true, label: Reference }
           name: { type: string, required: true }
           revision: string
-          bare_price: { type: number, label: Bare PCB price }
-          bom_cost: { sum: bom.total, label: BOM cost, decimals: 2 }
-          price: { add: [bare_price, bom_cost], label: Total price, decimals: 2 }
+          bare_price: { type: number, label: Bare PCB price, decimals: 2, display: "{value} €" }
+          bom_cost: { sum: bom.total, label: BOM cost, decimals: 2, display: "{value} €" }
+          price: { add: [bare_price, bom_cost], label: Total price, decimals: 2, display: "{value} €" }
           lines: { count: bom, label: BOM lines }
           need: { sum: used_in_asm.need, label: Forecast need }
 
@@ -99,10 +100,10 @@ apps:
         fields:
           ref: { type: string, required: true, label: Reference }
           name: { type: string, required: true }
-          labor: { type: number, default: 0 }
-          boards_cost: { sum: boards.total, label: Boards cost, decimals: 2 }
-          parts_cost: { sum: parts.total, label: Parts cost, decimals: 2 }
-          price: { add: [boards_cost, parts_cost, labor], label: Cost price, decimals: 2 }
+          labor: { type: number, default: 0, decimals: 2, display: "{value} €" }
+          boards_cost: { sum: boards.total, label: Boards cost, decimals: 2, display: "{value} €" }
+          parts_cost: { sum: parts.total, label: Parts cost, decimals: 2, display: "{value} €" }
+          price: { add: [boards_cost, parts_cost, labor], label: Cost price, decimals: 2, display: "{value} €" }
           need: { sum: forecasts.quantity, where: { status: { not: done } }, label: To build }
 
       # --- Bills of materials (link tables) -------------------------------------
@@ -115,8 +116,8 @@ apps:
         fields:
           qty: { type: number, required: true, label: Quantity, default: 1 }
           designators: string
-          unit_price: { value: "{component.price}" }
-          total: { mul: [qty, component.price], decimals: 2 }
+          unit_price: { value: "{component.price}", label: Unit price, decimals: 2, display: "{value} €" }
+          total: { mul: [qty, component.price], decimals: 2, display: "{value} €" }
           need: { mul: [qty, pcb.need] }
 
       bom_asm_pcb:
@@ -127,8 +128,8 @@ apps:
           pcb:      { to: pcb, required: true, reverse: used_in_asm, label: Board, reverse_label: Used in assemblies }
         fields:
           qty: { type: number, required: true, label: Quantity, default: 1 }
-          unit_price: { value: "{pcb.price}" }
-          total: { mul: [qty, pcb.price], decimals: 2 }
+          unit_price: { value: "{pcb.price}", label: Unit price, decimals: 2, display: "{value} €" }
+          total: { mul: [qty, pcb.price], decimals: 2, display: "{value} €" }
           need: { mul: [qty, assembly.need] }
 
       bom_asm_part:
@@ -139,8 +140,8 @@ apps:
           part:     { to: part, required: true, reverse: used_in_asm, reverse_label: Used in assemblies }
         fields:
           qty: { type: number, required: true, label: Quantity, default: 1 }
-          unit_price: { value: "{part.price}" }
-          total: { mul: [qty, part.price], decimals: 2 }
+          unit_price: { value: "{part.price}", label: Unit price, decimals: 2, display: "{value} €" }
+          total: { mul: [qty, part.price], decimals: 2, display: "{value} €" }
           need: { mul: [qty, assembly.need] }
 
       # --- Forecasts ----------------------------------------------------------
@@ -161,7 +162,7 @@ apps:
               - { value: confirmed,   label: Confirmed,   color: blue }
               - { value: in_progress, label: In progress, color: orange }
               - { value: done,        label: Done,        color: green }
-          cost: { mul: [quantity, assembly.price], decimals: 2 }
+          cost: { mul: [quantity, assembly.price], decimals: 2, display: "{value} €" }
 
     views:
       boards:
