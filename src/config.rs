@@ -167,6 +167,11 @@ impl Table {
     pub fn is_recursive(&self, name: &str) -> bool {
         self.parent.as_deref() == Some(name)
     }
+
+    /// A field, or the owner link: what views can show, sort and group on.
+    pub fn has_name(&self, name: &str) -> bool {
+        self.fields.contains_key(name) || self.owner.as_deref() == Some(name)
+    }
 }
 
 /// Fields of a table: each is either `name: type` or a mapping of options
@@ -473,7 +478,7 @@ impl RowOptions {
     fn validate(&self, app: &App, table: &str) -> Result<()> {
         let t = &app.tables[table];
         for f in self.sort.iter().chain(self.group.iter()) {
-            if !t.fields.contains_key(f) && f != "id" {
+            if !t.has_name(f) && f != "id" {
                 bail!("unknown field '{f}' in table '{table}'");
             }
         }
@@ -1063,7 +1068,7 @@ impl App {
     fn validate_view(&self, view: &View) -> Result<()> {
         let check_fields = |table: &str, list: &[String]| -> Result<()> {
             for f in list {
-                if !self.tables[table].fields.contains_key(f) {
+                if !self.tables[table].has_name(f) {
                     bail!("unknown field '{f}' in table '{table}'");
                 }
             }

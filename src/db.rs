@@ -186,6 +186,8 @@ pub fn fetch_page(
     let n = cfg.tables[table].fields.len();
     let (mut sql, mut args) = select_sql(cfg, table, filter, cond);
     let (sort_col, desc) = sort.unwrap_or(("id", false));
+    // The owner link is stored in `parent_id`.
+    let sort_col = if cfg.tables[table].owner.as_deref() == Some(sort_col) { "parent_id" } else { sort_col };
     sql.push_str(&format!(" ORDER BY \"{sort_col}\" {}, id", if desc { "DESC" } else { "ASC" }));
     if let Some(p) = page {
         sql.push_str(" LIMIT ? OFFSET ?");
@@ -653,10 +655,18 @@ pub fn show(v: &Value) -> String {
 
 /// Labels of the rows referenced by the relation fields of a table:
 /// field index → (target table, id → label).
+/// Labels of linked rows, by field index: (target table, id → label).
+/// The owner link is under [`OWNER`].
 pub type RelLabels = HashMap<usize, (String, HashMap<i64, String>)>;
+
+/// Key of the owner link in [`RelLabels`] (it is not a field).
+pub const OWNER: usize = usize::MAX;
 
 pub fn relation_labels(conn: &Connection, cfg: &App, table: &str) -> Result<RelLabels> {
     let mut out = RelLabels::new();
+    if let Some(parent) = &cfg.tables[table].parent {
+        out.insert(OWNER, (parent.clone(), labels(conn, cfg, parent)?.into_iter().collect()));
+    }
     for (i, def) in cfg.tables[table].fields.values().enumerate() {
         if let Some(target) = def.table.clone() {
             let labels = labels(conn, cfg, &target)?.into_iter().collect();

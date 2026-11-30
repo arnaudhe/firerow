@@ -356,6 +356,10 @@ A recursive table (`[person]`) keeps going.
 **Fields shown under items** (`columns`, `tree`, `split`): `fields: { site: [city] }`
 per table, or a list for `split`.
 
+Wherever a view names fields (`fields`, `columns`, `sort`, `group`), it can
+also name the table's links, the owner link included: `group: box` shows a
+tab per box, `fields: [box]` its label under each item.
+
 **Boards** (`board`): one column per value of the stored enum field `column`
 (in the order of its `values`, then "None" when the field may be empty), with
 `fields` on the cards and `filter` / `sort` like lists. Dragging a card to
