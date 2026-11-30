@@ -66,7 +66,22 @@ pub fn register_functions(conn: &Connection) -> Result<()> {
             Ok(Some(urlencoding::encode(&s).into_owned()))
         },
     )?;
-    // The user of the current request, for `$me` (see `set_user`).
+    // Lower case, for every alphabet (SQLite's lower() only knows A-Z): the
+    // `contains`, `starts` and `ends` tests ignore case.
+    conn.create_scalar_function(
+        "firerow_fold",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            Ok(match ctx.get_raw(0) {
+                ValueRef::Null => None,
+                ValueRef::Integer(i) => Some(i.to_string()),
+                ValueRef::Real(f) => Some(f.to_string()),
+                ValueRef::Text(t) | ValueRef::Blob(t) => Some(String::from_utf8_lossy(t).to_lowercase()),
+            })
+        },
+    )?;
+    // The user of the current request, for `{me}` (see `set_user`).
     conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS firerow_session (user TEXT)")?;
     Ok(())
 }

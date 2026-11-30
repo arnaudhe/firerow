@@ -89,6 +89,10 @@ pub enum Op {
     Ge,
     In,
     Empty,
+    /// Text tests, ignoring case.
+    Contains,
+    Starts,
+    Ends,
     And,
     Or,
     Not,
@@ -120,6 +124,9 @@ impl Op {
             Op::Gt => "gt",
             Op::Ge => "ge",
             Op::In => "a list test",
+            Op::Contains => "contains",
+            Op::Starts => "starts",
+            Op::Ends => "ends",
             Op::Empty => "null",
             Op::And => "and",
             Op::Or => "or",
@@ -317,6 +324,10 @@ fn test_of(subject: Expr, test: &Yaml) -> Result<Expr> {
     let mut all = vec![];
     for (op, v) in m {
         all.push(match key(op)? {
+            // `{ not: { contains: x } }`: the opposite of other tests.
+            "not" if matches!(v, Yaml::Mapping(m) if !m.keys().all(|k| k.as_str().is_some_and(is_calc_key))) => {
+                Expr::Call(Op::Not, vec![test_of(subject.clone(), v)?])
+            }
             // `{ not: x }` keeps the empty values too (they are not x).
             "not" => {
                 let not = Expr::Call(Op::Not, vec![is(v)?]);
@@ -335,9 +346,17 @@ fn test_of(subject: Expr, test: &Yaml) -> Result<Expr> {
                 };
                 Expr::Call(op, vec![subject.clone(), value(v, true)?])
             }
+            o @ ("contains" | "starts" | "ends") => {
+                let op = match o {
+                    "contains" => Op::Contains,
+                    "starts" => Op::Starts,
+                    _ => Op::Ends,
+                };
+                Expr::Call(op, vec![subject.clone(), value(v, false)?])
+            }
             o => bail!(
-                "unknown test '{o}': write a value, a list, null, {{ not: … }}, or {{ lt: … }} (le, gt, ge); \
-                 for a mapping value, quote it"
+                "unknown test '{o}': write a value, a list, null, {{ not: … }}, {{ lt: … }} (le, gt, ge) \
+                 or {{ contains: … }} (starts, ends); for a mapping value, quote it"
             ),
         });
     }
@@ -868,9 +887,19 @@ impl<'a> Checker<'a> {
             Expr::Call(op, args) => {
                 // Name the tested name (`in the test of 'status'`); `and` adds nothing.
                 let ctx = match (*op, args.first()) {
-                    (Op::Eq | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::In | Op::Empty, Some(Expr::Ref(n))) => {
-                        Some(format!("in the test of '{n}'"))
-                    }
+                    (
+                        Op::Eq
+                        | Op::Lt
+                        | Op::Le
+                        | Op::Gt
+                        | Op::Ge
+                        | Op::In
+                        | Op::Empty
+                        | Op::Contains
+                        | Op::Starts
+                        | Op::Ends,
+                        Some(Expr::Ref(n)),
+                    ) => Some(format!("in the test of '{n}'")),
                     (Op::And, _) => None,
                     (op, _) => Some(format!("in '{}'", op.name())),
                 };
@@ -1056,6 +1085,15 @@ impl<'a> Checker<'a> {
             }
             Op::Empty => {
                 self.check(&mut args[0], table)?;
+                Ok(Type::Bool)
+            }
+            // A text (a choice by its value, a link by its label) and a text.
+            Op::Contains | Op::Starts | Op::Ends => {
+                let t = self.check(&mut args[0], table)?;
+                if !matches!(t, Type::Text | Type::Url | Type::Enum(_) | Type::Relation(_)) {
+                    bail!("searches texts, not {}", t.describe());
+                }
+                self.expect(&mut args[1], &Type::Text, table)?;
                 Ok(Type::Bool)
             }
             Op::And | Op::Or | Op::Not => {
@@ -1252,6 +1290,16 @@ pub fn sql(app: &App, e: &Expr, table: &str, depth: usize) -> String {
             Op::Empty => {
                 let v = sub(&a[0]);
                 format!("({v} IS NULL OR {v} = '')")
+            }
+            // Substrings of the lower-cased texts (no LIKE: no wildcard to escape).
+            Op::Contains | Op::Starts | Op::Ends => {
+                let fold = |e: &Expr| format!("firerow_fold({})", text_sql(app, e, table, depth, false));
+                let (text, part) = (fold(&a[0]), fold(&a[1]));
+                match op {
+                    Op::Contains => format!("(instr({text}, {part}) > 0)"),
+                    Op::Starts => format!("(substr({text}, 1, length({part})) = {part})"),
+                    _ => format!("(length({part}) = 0 OR substr({text}, -length({part})) = {part})"),
+                }
             }
             // In conditions, an empty value counts as false.
             Op::And => format!("({})", a.iter().map(cond).collect::<Vec<_>>().join(" AND ")),
@@ -1515,6 +1563,10 @@ mod tests {
         assert!(matches!(c("{ a: 1, b: 2 }"), Expr::Call(Op::And, v) if v.len() == 2));
         assert!(matches!(c("{ or: [{ a: 1 }, { b: 2 }] }"), Expr::Call(Op::Or, v) if v.len() == 2));
         assert!(matches!(c("{ not: { a: 1 } }"), Expr::Call(Op::Not, _)));
+        assert_eq!(c("{ a: { contains: x } }"), Expr::Call(Op::Contains, vec![r("a"), Expr::Text("x".into())]));
+        assert!(
+            matches!(c("{ a: { not: { starts: x } } }"), Expr::Call(Op::Not, v) if matches!(v[0], Expr::Call(Op::Starts, _)))
+        );
         assert_eq!(c("{ assignee.team: x }"), eq("assignee.team", Expr::Text("x".into())));
         for (src, want) in [
             ("{ a: { eq: 1 } }", "unknown test 'eq'"),
@@ -1767,6 +1819,35 @@ apps:
     }
 
     #[test]
+    fn text_tests() {
+        let (conn, cfg) = setup();
+        let a = &cfg.apps["t"];
+        let ann = db::insert(&conn, a, "member", None, &form(&[("name", "Ann Élise"), ("login", "ann")])).unwrap();
+        let ann = ann.to_string();
+        for (key, title, status) in
+            [("SHOP-1", "Vélo électrique", "todo"), ("SHOP-2", "Pièces VÉLO", "done"), ("MOB-3", "Login", "")]
+        {
+            let mut f = form(&[("key", key), ("title", title), ("assignee", &ann)]);
+            if !status.is_empty() {
+                f.insert("status".into(), status.into());
+            }
+            db::insert(&conn, a, "issue", None, &f).unwrap();
+        }
+        let keys = |f: &str| rows(&conn, &cfg, "issue", Some(f)).iter().map(|r| r["key"].clone()).collect::<Vec<_>>();
+        // Any case, any alphabet; a substring, the start, the end.
+        assert_eq!(keys("{ title: { contains: vélo } }"), ["SHOP-1", "SHOP-2"]);
+        assert_eq!(keys("{ title: { contains: VÉLO } }"), ["SHOP-1", "SHOP-2"]);
+        assert_eq!(keys("{ key: { starts: shop- } }"), ["SHOP-1", "SHOP-2"]);
+        assert_eq!(keys("{ title: { ends: vélo } }"), ["SHOP-2"]);
+        assert_eq!(keys("{ title: { contains: '%' } }"), Vec::<String>::new()); // no wildcard
+        // A link by its label, a choice by its value, `not` (empty values too).
+        assert_eq!(keys("{ assignee: { contains: élise } }").len(), 3);
+        assert_eq!(keys("{ status: { starts: d } }"), ["SHOP-2"]);
+        assert_eq!(keys("{ status: { not: { contains: do } } }"), ["MOB-3"]);
+        assert_eq!(keys("{ title: { not: { contains: vélo } } }"), ["MOB-3"]);
+    }
+
+    #[test]
     fn defaults_fill_absent_fields() {
         let (conn, cfg) = setup();
         let a = &cfg.apps["t"];
@@ -1820,6 +1901,9 @@ apps:
             ("", "{ title.x: 1 }", "'title' is not a link of 'issue'"),
             ("", "{ points: NaN }", "is not a number"),
             ("", "{ late: maybe }", "write true or false"),
+            ("", "{ points: { contains: 3 } }", "searches texts, not a number"),
+            ("", "{ title: { contains: key } }", "write \"{key}\""),
+            ("", "{ title: { has: x } }", "unknown test 'has'"),
             // A bare word that is a name: most likely a forgotten {…}.
             ("", "{ title: key }", "'key' is a literal text here; to read 'key', write \"{key}\""),
             ("          c: { value: assignee.nick }\n", "", "write \"{assignee.nick}\""),

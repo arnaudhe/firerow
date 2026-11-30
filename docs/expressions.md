@@ -212,6 +212,8 @@ A condition is a mapping of **names** to **tests**. All the keys must hold.
 { due: { lt: { sub: [deadline, 2] } } }   # compared with a calculation
 { assignee: "{me}" }                      # compared with a value read
 { assignee.team: "{me.team}" }            # a name through a link
+{ title: { contains: bike } }             # contains (any case); also starts, ends
+{ title: { not: { contains: test } } }    # the opposite of any test
 { late: true }                            # a bool field
 { status: { not: done }, late: true }     # several names: all hold
 { or: [{ assignee: null }, { points: null }] }
@@ -223,8 +225,9 @@ A condition is a mapping of **names** to **tests**. All the keys must hold.
 | a value, or a calculation (`{ add: [start, 7] }`) | equal |
 | `[values]` | one of (`null` in the list: or empty) |
 | `null` | empty (nothing, or an empty text) |
-| `{ not: … }` | the opposite of the test, empty values included (unless the test is `null`) |
+| `{ not: … }` | the opposite of the test (a value, a list, `null`, or any test: `{ not: { contains: x } }`), empty values included (unless the test is `null`) |
 | `{ lt: v }` `{ le: v }` `{ gt: v }` `{ ge: v }` | ordered comparison, for numbers, dates, datetimes and texts (`v`: a value or a calculation) |
+| `{ contains: t }` `{ starts: t }` `{ ends: t }` | the text contains, starts with, ends with `t`, ignoring case (in every alphabet: `vélo` finds `VÉLO`); for texts, urls, choices (their value) and links (the linked row's label); `t` is a text or `"{name}"` |
 
 `or` takes a list of conditions, `not` a condition; they are reserved keys.
 Several tests on one name, or several names, must all hold.

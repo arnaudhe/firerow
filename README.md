@@ -254,7 +254,7 @@ label:  { value: "{first} {last}" }                              # a value
 
 | | keywords |
 |---|---|
-| tests (right of a name) | a value, `[values]`, `null`, `not`, `lt` `le` `gt` `ge` |
+| tests (right of a name) | a value, `[values]`, `null`, `not`, `lt` `le` `gt` `ge`, `contains` `starts` `ends` |
 | logic (in a condition) | several keys (and), `or`, `not` |
 | calculations | `add` `sub` `mul` `div` `mod` `round`, `year` `month` `day`, `value` |
 | decisions | `when`, `if` + `then` / `else`, `cases` + `else` |
