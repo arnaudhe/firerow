@@ -118,7 +118,13 @@ pub fn sync_schema(conn: &Connection, cfg: &App) -> Result<()> {
             .query_map([], |r| r.get::<_, String>(1))?
             .collect::<Result<_, _>>()?;
         if table.parent.is_some() && !existing.iter().any(|c| c == "parent_id") {
-            conn.execute(&format!("ALTER TABLE \"{name}\" ADD COLUMN parent_id INTEGER"), [])?;
+            let parent = cfg.sql(table.parent.as_deref().unwrap_or_default());
+            conn.execute(
+                &format!(
+                    "ALTER TABLE \"{name}\" ADD COLUMN parent_id INTEGER REFERENCES \"{parent}\"(id) ON DELETE CASCADE"
+                ),
+                [],
+            )?;
         }
         for (field, def) in table.fields.iter().filter(|(_, d)| !d.is_computed()) {
             if !existing.contains(field) {

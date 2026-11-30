@@ -575,3 +575,32 @@ apps:
     assert!(page.contains(r#"type="checkbox" checked disabled"#));
     assert_eq!(demo.form("/a/todo/set/task/1", Some(&user), &tick("0")).await.status, StatusCode::FORBIDDEN);
 }
+
+/// A config change that would leave the data wrong or apart stops the start,
+/// before the database is touched; firerow starts again once it is undone.
+#[test]
+fn a_database_that_does_not_fit_the_config_is_refused() {
+    let demo = Demo::example("events");
+    let config = demo._dir.path().join("events.yaml");
+    let yaml = std::fs::read_to_string(&config).unwrap();
+    let changed =
+        yaml.replace("website: url ", "site_url: url ").replace("budget: { type: number,", "budget: { type: string,");
+    std::fs::write(&config, &changed).unwrap();
+    let err = firerow::open(&config).err().expect("refused").to_string();
+    assert!(err.contains("does not fit the config (2 errors above), nothing was changed"), "{err}");
+
+    let report = {
+        let cfg = firerow::config::Config::load(&config).unwrap();
+        let conn = firerow::check::open_existing(&cfg.database).unwrap().unwrap();
+        firerow::check::database(&conn, &cfg).unwrap()
+    };
+    let text = report.lines(&[firerow::check::Level::Error]);
+    assert!(
+        text.contains("events.site.website: no longer in the config (3 values), and 'site_url' is new: renamed?"),
+        "{text}"
+    );
+    assert!(text.contains("events.year.budget: the column stores numbers but the field is now a string"), "{text}");
+
+    std::fs::write(&config, &yaml).unwrap();
+    assert!(firerow::open(&config).is_ok());
+}

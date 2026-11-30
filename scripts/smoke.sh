@@ -32,4 +32,10 @@ check "assets" "$(code $B/assets/app.css)" 200
 check "api" "$(code -H "$T" $B/api/events/event/1)" 200
 check "api write" "$(code -H "$T" -H 'content-type: application/json' -X PATCH $B/api/events/event/1 -d '{"fields":{"days":9}}')" 200
 
+# `firerow check`: fine on the database just created, refused after a renaming.
+bin="./target/$profile/firerow"
+check "firerow check" "$("$bin" check "$tmp/events.yaml" > /dev/null; echo $?)" 0
+sed 's/website: url /site_url: url /' "$tmp/events.yaml" > "$tmp/renamed.yaml"
+check "firerow check (renamed)" "$("$bin" check "$tmp/renamed.yaml" > /dev/null; echo $?)" 1
+
 if [ $fail = 0 ]; then echo "smoke test passed"; else echo "smoke test FAILED:"; cat "$tmp/server.log"; exit 1; fi

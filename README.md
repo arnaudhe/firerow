@@ -71,6 +71,8 @@ cargo run -- examples/events/events.yaml
 Open <http://127.0.0.1:8080> and log in as `admin` / `admin` (read and write)
 or `user` / `user` (read only). An example fills itself on the first run from
 its `.seed.yaml`; delete its `.db` file to start over.
+After changing a config, `firerow check <config>` says whether the database
+still fits it (see [Changing the config](#changing-the-config)).
 
 ## Examples
 
@@ -550,9 +552,53 @@ curl -H "Authorization: Bearer frw_6abbcf1b20a9c9ddbf55a0b1ade3f6c507d67dff21d3d
 - Table `site` of app `org` is stored as `org_site`, with an `id`, a
   `parent_id` for the owner link, and one column per stored field and link
   (links are `REFERENCES`).
-- Missing tables and columns are created at startup; nothing is ever dropped.
+- Missing tables and columns are created at startup; nothing is ever
+  renamed, converted or dropped (see below).
 - URLs: `/a/<app>` (overview), `/a/<app>/v/<view>`, `/a/<app>/t/<table>`,
   `/a/<app>/t/<table>/<id>`.
+
+### Changing the config
+
+At startup, firerow compares the database with the config **before** it
+touches anything. `firerow check` does the same without starting, and
+also loads the seed into a database in memory:
+
+```bash
+firerow check firerow.yaml
+```
+
+```text
+config: firerow.yaml is valid (1 app, 5 tables)
+database: events.db
+error: events.site.website: no longer in the config (3 values), and 'site_url' is new: renamed?
+  hint: put the old name back in the config, or rename the column in the database: ALTER TABLE "events_site" RENAME COLUMN "website" TO "site_url"; if 'website' was removed on purpose: ALTER TABLE "events_site" DROP COLUMN "website"
+note: events.site.site_url: new column, will be added
+seed: events.seed.yaml is valid (30 rows)
+1 error, 0 warnings
+firerow would not start: fix the errors above
+```
+
+| Change | Effect | Reported as |
+|---|---|---|
+| computed fields, `display`, `default`, views, filters, variables, labels, users, themes | none on the database | — |
+| new table, field or link | created at startup (empty for existing rows; a `bool` is No) | note |
+| field or link removed | its column stays, hidden (put it back and the data comes back) | warning |
+| table removed | it stays, hidden | warning |
+| stored field made computed | its stored values are ignored | warning |
+| new `required`, owner link added to existing rows | the empty rows stay empty | warning |
+| enum value removed, type changed between text types (`string` → `date`…) | the old values stay, and may not fit | warning, with examples |
+| link to rows that no longer exist | the rows link to nothing | warning |
+| field, link or table **renamed** | a new, empty column or table; the data stays under the old name | **error** |
+| type changed between text and number (`number` ↔ `string`…) | the column keeps its storage: sorting and comparisons go wrong (`'10' < '9'`) | **error** |
+| link moved to another table (`to:`) | its ids now designate unrelated rows | **error** |
+| plain link made `owner`, or the reverse | owners are stored apart (`parent_id`): the link looks empty | **error** |
+
+With an error, firerow does not start (nothing is changed). Undo the
+change, or apply it to the database with the `sqlite3` command the hint
+gives (stop firerow first), or start from a new database.
+
+The seed is only loaded into apps whose tables are all empty: changing it
+has no effect on an existing database.
 
 ### Development
 
@@ -576,6 +622,7 @@ pre-releases). Bump `version` in `Cargo.toml` first.
 | `src/config.rs` | YAML model; loading in steps: structure, expressions (parsed, then type-checked), validation; paths and links |
 | `src/expr.rs` | expressions: parsing from YAML, type checking, translation to SQL (one table alias per nesting level); see [docs/expressions.md](docs/expressions.md) |
 | `src/db.rs` | schema sync, reads (with labels and computed fields from `expr.rs`), writes, cascading deletes |
+| `src/check.rs` | the database compared with the config, at startup and by `firerow check` |
 | `src/auth.rs`, `src/seed.rs` | password hashes and sessions; initial data |
 | `src/web/mod.rs` | state, routes, access and origin checks, errors, layout |
 | `src/web/views.rs` | pages: home, overview, list / columns / split / tree views, record pages |
