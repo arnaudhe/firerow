@@ -1,0 +1,75 @@
+# Initial data, loaded at startup into every app whose tables are all empty.
+# `_id` names a row; links refer to rows by name.
+erp:
+  component:
+    - { _id: r10k,  ref: R-10K,    name: Resistor 10 kΩ 0603,         category: resistor,           price: 0.01, stock: 5000, stock_min: 1000 }
+    - { _id: r330,  ref: R-330,    name: Resistor 330 Ω 0603,         category: resistor,           price: 0.01, stock: 800,  stock_min: 500 }
+    - { _id: c100n, ref: C-100N,   name: Capacitor 100 nF 0603,       category: capacitor,          price: 0.02, stock: 3000, stock_min: 1000 }
+    - { _id: c10u,  ref: C-10U,    name: Capacitor 10 µF 0805,        category: capacitor,          price: 0.05, stock: 400,  stock_min: 200 }
+    - { _id: mcu,   ref: IC-STM32, name: STM32G0 microcontroller,     category: integrated circuit, price: 1.85, stock: 120,  stock_min: 50 }
+    - { _id: ldo,   ref: IC-LDO33, name: 3.3 V regulator,             category: integrated circuit, price: 0.32, stock: 300,  stock_min: 100 }
+    - { _id: drv,   ref: IC-DRV,   name: DRV8833 motor driver,        category: integrated circuit, price: 1.10, stock: 40,   stock_min: 30 }
+    - { _id: usb,   ref: CN-USBC,  name: USB-C connector,             category: connector,          price: 0.45, stock: 250,  stock_min: 100 }
+    - { _id: jst,   ref: CN-JST4,  name: JST 4-pin connector,         category: connector,          price: 0.12, stock: 600,  stock_min: 200 }
+    - { _id: led,   ref: LED-G,    name: Green LED 0603,              category: led,                price: 0.03, stock: 900,  stock_min: 300 }
+    - { _id: xtal,  ref: XT-8M,    name: 8 MHz crystal,               category: crystal,            price: 0.20, stock: 150,  stock_min: 100 }
+
+  part:
+    - { _id: box,     ref: BX-ALU, name: Aluminium enclosure,   category: enclosure,  price: 6.50, stock: 60,   stock_min: 20 }
+    - { _id: cover,   ref: BX-CAP, name: Plastic cover,         category: enclosure,  price: 1.20, stock: 200,  stock_min: 50 }
+    - { _id: screw,   ref: VS-M3,  name: M3 × 8 screw,          category: hardware,   price: 0.04, stock: 2000, stock_min: 500 }
+    - { _id: spacer,  ref: VS-ENT, name: M3 10 mm spacer,       category: hardware,   price: 0.15, stock: 300,  stock_min: 200 }
+    - { _id: cable,   ref: CB-USB, name: USB-C cable 1 m,       category: cable,      price: 1.80, stock: 90,   stock_min: 50 }
+    - { _id: motor,   ref: MC-MOT, name: NEMA 17 stepper motor, category: mechanical, price: 9.90, stock: 70,   stock_min: 20 }
+    - { _id: carton,  ref: EM-BOX, name: Shipping box,          category: packaging,  price: 0.60, stock: 150,  stock_min: 100 }
+
+  pcb:
+    - { _id: main,      ref: PCB-MAIN, name: Main board,  revision: B, bare_price: 2.40 }
+    - { _id: motor_pcb, ref: PCB-MOT,  name: Motor board, revision: A, bare_price: 1.60 }
+    - { _id: led_pcb,   ref: PCB-LED,  name: LED board,   revision: A, bare_price: 0.50 }
+
+  bom_pcb:
+    - { pcb: main,      component: mcu,   qty: 1,  designators: U1 }
+    - { pcb: main,      component: ldo,   qty: 1,  designators: U2 }
+    - { pcb: main,      component: xtal,  qty: 1,  designators: Y1 }
+    - { pcb: main,      component: usb,   qty: 1,  designators: J1 }
+    - { pcb: main,      component: c100n, qty: 8,  designators: C1-C8 }
+    - { pcb: main,      component: c10u,  qty: 2,  designators: C9-C10 }
+    - { pcb: main,      component: r10k,  qty: 6,  designators: R1-R6 }
+    - { pcb: main,      component: jst,   qty: 2,  designators: J2-J3 }
+    - { pcb: motor_pcb, component: drv,   qty: 2,  designators: U1-U2 }
+    - { pcb: motor_pcb, component: c100n, qty: 4,  designators: C1-C4 }
+    - { pcb: motor_pcb, component: c10u,  qty: 2,  designators: C5-C6 }
+    - { pcb: motor_pcb, component: jst,   qty: 3,  designators: J1-J3 }
+    - { pcb: led_pcb,   component: led,   qty: 12, designators: D1-D12 }
+    - { pcb: led_pcb,   component: r330,  qty: 12, designators: R1-R12 }
+    - { pcb: led_pcb,   component: jst,   qty: 1,  designators: J1 }
+
+  assembly:
+    - { _id: ctrl, ref: ASM-CTRL, name: Motor controller, labor: 12 }
+    - { _id: lamp, ref: ASM-LAMP, name: Connected lamp,   labor: 6 }
+
+  bom_asm_pcb:
+    - { assembly: ctrl, pcb: main,      qty: 1 }
+    - { assembly: ctrl, pcb: motor_pcb, qty: 2 }
+    - { assembly: lamp, pcb: main,      qty: 1 }
+    - { assembly: lamp, pcb: led_pcb,   qty: 3 }
+
+  bom_asm_part:
+    - { assembly: ctrl, part: box,    qty: 1 }
+    - { assembly: ctrl, part: screw,  qty: 8 }
+    - { assembly: ctrl, part: spacer, qty: 4 }
+    - { assembly: ctrl, part: motor,  qty: 2 }
+    - { assembly: ctrl, part: cable,  qty: 1 }
+    - { assembly: ctrl, part: carton, qty: 1 }
+    - { assembly: lamp, part: cover,  qty: 1 }
+    - { assembly: lamp, part: screw,  qty: 4 }
+    - { assembly: lamp, part: cable,  qty: 1 }
+    - { assembly: lamp, part: carton, qty: 1 }
+
+  forecast:
+    - { assembly: ctrl, quantity: 30, date: 2026-11-10, status: done }
+    - { assembly: ctrl, quantity: 25, date: 2026-12-15, status: in_progress }
+    - { assembly: ctrl, quantity: 40, date: 2027-02-01, status: confirmed }
+    - { assembly: lamp, quantity: 50, date: 2027-01-10, status: confirmed }
+    - { assembly: lamp, quantity: 80, date: 2027-03-15, status: planned }

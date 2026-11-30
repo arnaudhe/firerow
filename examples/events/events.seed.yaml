@@ -1,0 +1,44 @@
+# Initial data, loaded at startup into every app whose tables are all empty.
+# `_id` names a row; links refer to rows by name.
+# A name must be defined before it is used.
+
+events:
+  site:
+    - { _id: lyon,     name: Halle Tony Garnier, city: Lyon, website: https://www.halle-tony-garnier.com }
+    - { _id: paris,    name: Parc des Expositions, city: Paris, website: https://www.paris-expo.example/salons/2026 }
+    - { _id: bordeaux, name: Hangar 14, city: Bordeaux, website: hangar14.example }
+
+  year:
+    - { _id: y2025, year: 2025, budget: 180000 }
+    - { _id: y2026, year: 2026, budget: 245000 }
+    - { _id: y2027, year: 2027, budget: 260000 }
+
+  event:
+    - { site: lyon,     year: y2025, title: Bike Show,             starts_at: 2025-03-14 09:00, attendees: 4200, status: confirmed, category: fair, days: 3 }
+    - { site: lyon,     year: y2025, title: Festival of Lights,    starts_at: 2025-12-06 18:30, attendees: 9800, status: confirmed, category: festival, days: 4 }
+    - { site: lyon,     year: y2026, title: Bike Show,             starts_at: 2026-03-13 09:00, attendees: 4650, status: confirmed, category: fair, days: 3 }
+    - { site: lyon,     year: y2026, title: Nuits sonores,         starts_at: 2026-05-20 20:00, attendees: 12000, status: planned, category: concert, days: 5 }
+    - { site: paris,    year: y2025, title: Paris Fair,            starts_at: 2025-04-30 10:00, attendees: 480000, status: confirmed, category: fair, days: 12 }
+    - { site: paris,    year: y2026, title: Paris Fair,            starts_at: 2026-04-29 10:00, attendees: 495000, status: confirmed, category: fair, days: 12 }
+    - { site: paris,    year: y2026, title: Agriculture Show,       starts_at: 2026-02-21 09:00, attendees: 610000, status: confirmed, category: fair, days: 9 }
+    - { site: paris,    year: y2027, title: Paris Fair,            starts_at: 2027-04-28 10:00, status: planned, category: fair, days: 12 }
+    - { site: bordeaux, year: y2025, title: Wine Festival,         starts_at: 2025-06-19 11:00, attendees: 65000, status: confirmed, category: festival, days: 4 }
+    - { site: bordeaux, year: y2026, title: River Festival,        starts_at: 2026-05-28 14:00, attendees: 30000, status: cancelled, category: festival, days: 3 }
+    - { site: bordeaux, year: y2027, title: Wine Festival,         starts_at: 2027-06-17 11:00, status: planned, category: festival, days: 4 }
+
+  role:
+    - { _id: lyon_admin,  site: lyon,     name: Administrator }
+    - { _id: lyon_vol,    site: lyon,     name: Volunteer }
+    - { _id: paris_admin, site: paris,    name: Administrator }
+    - { _id: paris_sec,   site: paris,    name: Security }
+    - { _id: bdx_admin,   site: bordeaux, name: Administrator }
+
+  user:
+    - { role: lyon_admin,  first_name: Claire,  last_name: Martin,   email: claire.martin@example.org, access: full }
+    - { role: lyon_vol,    first_name: Hugo,    last_name: Bernard,  email: hugo.bernard@example.org, access: limited }
+    - { role: lyon_vol,    first_name: Inès,    last_name: Petit,    email: ines.petit@example.org, access: limited }
+    - { role: lyon_vol,    first_name: Lucas,   last_name: Robert, access: limited }
+    - { role: paris_admin, first_name: Sophie,  last_name: Durand,   email: sophie.durand@example.org, access: full }
+    - { role: paris_sec,   first_name: Karim,   last_name: Moreau, access: limited }
+    - { role: paris_sec,   first_name: Julie,   last_name: Laurent, access: limited }
+    - { role: bdx_admin,   first_name: Thomas,  last_name: Lefèvre,  email: thomas.lefevre@example.org, access: full }

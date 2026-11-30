@@ -1,0 +1,218 @@
+# Agile ticket tracker: projects, epics, sprints, issues (with sub-tasks) and comments.
+#
+#   firerow examples/tracker/tracker.yaml   → http://127.0.0.1:8080
+#   admin / admin (Alice, product owner: write) or user / user (Bruno: read only)
+title: Tracker
+theme: flat
+database: tracker.db
+seed: tracker.seed.yaml
+server: { host: 127.0.0.1, port: 8080 }
+
+users:
+  admin:
+    password: "$argon2id$v=19$m=19456,t=2,p=1$ZG8eAFbU2LcdWqWU8lQZ1w$MI+gkNvhpDMsH2AQ+dHF5oi/Mq2XY65WAVN7Vzl4K/A"
+  user:
+    password: "$argon2id$v=19$m=19456,t=2,p=1$ZjCYpi1MU0ei0eUTOSsq7w$13AXfxeidhMARpH4ICNPkwSr32gD321eU0AgnfOBvaw"
+
+variables:
+  soon: 7                       # days: due soon
+
+apps:
+  tracker:
+    title: Tracker
+    description: Projects, epics, sprints and issues — a small agile ticket tracker.
+    color: blue
+    users: { admin: write, user: read }
+    me: member.login
+    tables:
+      member:
+        label: Team
+        display: "{name}"
+        fields:
+          name: { type: string, required: true }
+          login: string
+          email: string
+          role:
+            type: enum
+            values:
+              - { value: po,     label: Product owner, color: purple }
+              - { value: sm,     label: Scrum master,  color: teal }
+              - { value: dev,    label: Developer,     color: blue }
+              - { value: design, label: Designer,      color: pink }
+              - { value: qa,     label: QA,            color: orange }
+          open: { count: assigned, where: { status: { not: done } }, label: Open issues }
+          load: { sum: assigned.points, where: { status: { not: done } }, label: Open points }
+          done_points: { sum: assigned.points, where: { status: done }, label: Points done }
+
+      project:
+        label: Projects
+        display: "{name} ({key})"
+        links:
+          lead: { to: member, reverse: leads, label: Lead, reverse_label: Projects led }
+        fields:
+          name: { type: string, required: true }
+          key:  { type: string, required: true, label: Key }
+          description: string
+          repository: { type: url, label: Repository }
+          nb_issues: { count: issues, label: Issues }
+          points: { sum: issues.points, label: Points }
+
+      epic:
+        label: Epics
+        display: "{title}"
+        links:
+          project: { to: project, owner: true, reverse: epics }
+        fields:
+          title: { type: string, required: true }
+          status: { type: enum, required: true, default: todo, values: [{ value: todo, label: To do, color: gray }, { value: in_progress, label: In progress, color: blue }, { value: done, label: Done, color: green }] }
+          target: { type: date, label: Target date }
+          nb_issues: { count: issues, label: Issues }
+          points: { sum: issues.points, label: Points }
+          progress: { sum: issues.points, where: { status: done }, label: Points done }
+
+      sprint:
+        label: Sprints
+        display: "{name}"
+        links:
+          project: { to: project, owner: true, reverse: sprints }
+        fields:
+          name: { type: string, required: true }
+          state: { type: enum, required: true, default: planned, values: [{ value: planned, label: Planned, color: gray }, { value: active, label: Active, color: green }, { value: closed, label: Closed, color: purple }] }
+          goal: string
+          starts: { type: date, label: Start }
+          ends: { type: date, label: End }
+          nb_issues: { count: issues, label: Issues }
+          points: { sum: issues.points, label: Points }
+          left: { sum: issues.points, where: { status: { not: done } }, label: Points left }
+
+      issue:
+        label: Issues
+        display: "{project.key}-{number} {title}"
+        links:
+          parent:   { to: issue, owner: true, reverse: subtasks, label: Parent issue, reverse_label: Sub-tasks }
+          project:  { to: project, required: true, reverse: issues }
+          epic:     { to: epic, reverse: issues }
+          sprint:   { to: sprint, reverse: issues }
+          assignee: { to: member, reverse: assigned, reverse_label: Assigned issues }
+          reporter: { to: member, reverse: reported, reverse_label: Reported issues, default: "{me}" }
+        fields:
+          number: { type: number, required: true, label: "#" }
+          title: { type: string, required: true, label: Summary }
+          type: { type: enum, required: true, default: story, values: [{ value: story, label: Story, color: green }, { value: bug, label: Bug, color: red }, { value: task, label: Task, color: blue }, { value: spike, label: Spike, color: purple }] }
+          status:
+            type: enum
+            required: true
+            default: backlog
+            values:
+              - { value: backlog,     label: Backlog,     color: gray }
+              - { value: todo,        label: To do,       color: blue }
+              - { value: in_progress, label: In progress, color: orange }
+              - { value: review,      label: In review,   color: purple }
+              - { value: done,        label: Done,        color: green }
+          priority:
+            type: enum
+            default: p3
+            values:
+              - { value: p1, label: Highest, color: red }
+              - { value: p2, label: High,    color: orange }
+              - { value: p3, label: Medium,  color: yellow }
+              - { value: p4, label: Low,     color: teal }
+              - { value: p5, label: Lowest,  color: gray }
+          points: { type: number, label: Points }
+          component: { type: category, label: Component, values: [frontend, backend, api, mobile, infra, docs] }
+          due: { type: date, label: Due }
+          late: { when: { due: { lt: "{today}" }, status: { not: done } }, label: Late }
+          health:
+            type: enum
+            label: Health
+            values: [{ value: late, color: red }, { value: soon, color: orange }, { value: ok, color: green }]
+            cases:
+              - { when: { late: true }, then: late }
+              - { when: { due: { le: { add: [today, soon] } }, status: { not: done } }, then: soon }
+            else: ok
+          mine: { when: { assignee: "{me}" }, label: Mine }
+          comments_count: { count: comments, label: Comments }
+
+      comment:
+        label: Comments
+        display: "{text}"
+        links:
+          issue:  { to: issue, owner: true, reverse: comments }
+          author: { to: member, reverse: comments_written, reverse_label: Comments written, default: "{me}" }
+        fields:
+          at: { type: datetime, label: Date, default: "{now}" }
+          text: { type: string, required: true, label: Comment }
+
+    views:
+      board:
+        title: Sprint board
+        description: The issues of the active sprints, by status.
+        type: board
+        table: issue
+        column: status
+        fields: [type, priority, points, assignee]
+        filter: { sprint.state: active }
+        sort: number
+
+      mine:
+        title: My work
+        description: What is assigned to me and not done.
+        type: board
+        table: issue
+        column: status
+        fields: [type, priority, health]
+        filter: { assignee: "{me}", status: { not: done } }
+
+      backlog:
+        title: Backlog
+        description: Everything not planned in a sprint yet, most urgent first.
+        type: list
+        table: issue
+        columns: [display, type, priority, points, epic, assignee, component]
+        filter: { sprint: null, status: { not: done } }
+        sort: priority
+        group: project
+
+      issues:
+        title: All issues
+        type: list
+        table: issue
+        columns: [display, type, status, priority, points, assignee, sprint, epic, health]
+        sort: number
+        desc: true
+        group: status
+
+      late:
+        title: Late
+        type: list
+        table: issue
+        columns: [display, assignee, due, status]
+        filter: { late: true }
+        sort: due
+
+      sprints:
+        title: Sprints
+        type: columns
+        path: [project, sprints, issues]
+        fields: { project: [key, nb_issues], sprint: [state, left], issue: [status, points, assignee] }
+
+      roadmap:
+        title: Roadmap
+        type: columns
+        path: [project, epics, issues]
+        fields: { epic: [status, target, progress, points], issue: [status, type, points] }
+
+      tasks:
+        title: Issues & sub-tasks
+        type: tree
+        path: [issue]
+        fields: { issue: [status, assignee] }
+        max_depth: 3
+
+      team:
+        title: Team
+        type: split
+        table: member
+        fields: [role, open, load]
+        sort: name
+        group: role

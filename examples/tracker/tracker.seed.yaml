@@ -1,0 +1,122 @@
+# Initial data, loaded at startup into every app whose tables are all empty.
+# `_id` names a row; links refer to rows by name.
+
+tracker:
+  member:
+    - { _id: alice, login: admin,  name: Alice Moreau,   email: alice.moreau@example.com,   role: po }
+    - { _id: bruno, login: user,  name: Bruno Lefèvre,  email: bruno.lefevre@example.com,  role: sm }
+    - { _id: chloe, login: chloe,  name: Chloé Martin,   email: chloe.martin@example.com,   role: dev }
+    - { _id: david, login: david,  name: David Nguyen,   email: david.nguyen@example.com,   role: dev }
+    - { _id: gaelle, login: gaelle, name: Gaëlle Simon,   email: gaelle.simon@example.com,   role: dev }
+    - { _id: emma, login: emma,   name: Emma Rousseau,  email: emma.rousseau@example.com,  role: design }
+    - { _id: farid, login: farid,  name: Farid Benali,   email: farid.benali@example.com,   role: qa }
+
+  project:
+    - { _id: shop, name: Online shop, key: SHOP, lead: alice, repository: https://git.example.com/shop/web,
+        description: The e-commerce website and its back office. }
+    - { _id: mob,  name: Mobile app, key: MOB, lead: chloe, repository: https://git.example.com/shop/mobile,
+        description: The shop's iOS and Android app. }
+
+  epic:
+    - { _id: checkout,   project: shop, title: Checkout,  status: in_progress, target: 2026-12-18 }
+    - { _id: search,     project: shop, title: Product search,  status: todo,        target: 2027-01-29 }
+    - { _id: account,    project: shop, title: Customer account,       status: done,        target: 2026-11-20 }
+    - { _id: onboarding, project: mob,  title: Onboarding,          status: in_progress, target: 2026-12-04 }
+    - { _id: notif,      project: mob,  title: Push notifications,  status: todo,        target: 2027-01-15 }
+
+  sprint:
+    - { _id: s12, project: shop, name: SHOP Sprint 12, state: closed,  starts: 2026-10-26, ends: 2026-11-06, goal: Card payment in production }
+    - { _id: s13, project: shop, name: SHOP Sprint 13, state: closed,  starts: 2026-11-09, ends: 2026-11-20, goal: Finish the customer account }
+    - { _id: s14, project: shop, name: SHOP Sprint 14, state: active,  starts: 2026-11-23, ends: 2026-12-04, goal: "Pay in 3 instalments, a reliable checkout" }
+    - { _id: s15, project: shop, name: SHOP Sprint 15, state: planned, starts: 2026-12-07, ends: 2026-12-18 }
+    - { _id: m5,  project: mob,  name: MOB Sprint 5,   state: closed,  starts: 2026-11-09, ends: 2026-11-20, goal: First screens and CI }
+    - { _id: m6,  project: mob,  name: MOB Sprint 6,   state: active,  starts: 2026-11-23, ends: 2026-12-04, goal: TestFlight beta }
+
+  issue:
+    # SHOP: checkout
+    - { _id: shop1,  project: shop, number: 1,  title: Card payment with Stripe, type: story, status: done, priority: p1, points: 8,
+        epic: checkout, sprint: s12, assignee: chloe, reporter: alice, component: backend }
+    - { _id: shop2,  project: shop, number: 2,  title: Order summary before payment, type: story, status: done, priority: p2, points: 5,
+        epic: checkout, sprint: s13, assignee: david, reporter: alice, component: frontend }
+    - { _id: shop3,  project: shop, number: 3,  title: The total is not updated after a promo code, type: bug, status: done, priority: p1, points: 3,
+        epic: checkout, sprint: s13, assignee: gaelle, reporter: farid, component: frontend }
+    - { _id: shop4,  project: shop, number: 4,  title: Pay in 3 instalments, type: story, status: in_progress, priority: p2, points: 8,
+        epic: checkout, sprint: s14, assignee: chloe, reporter: alice, component: backend, due: 2026-12-04 }
+    - { _id: shop5,  project: shop, number: 5,  title: "Stripe webhooks: handle failed payments", type: task, status: review, priority: p1, points: 5,
+        epic: checkout, sprint: s14, assignee: david, reporter: chloe, component: backend }
+    - { _id: shop6,  project: shop, number: 6,  title: A double click on Pay creates two orders, type: bug, status: todo, priority: p1, points: 3,
+        epic: checkout, sprint: s14, assignee: gaelle, reporter: farid, component: frontend, due: 2026-12-01 }
+    # SHOP: search
+    - { _id: shop7,  project: shop, number: 7,  title: Search with autocomplete, type: story, status: todo, priority: p2, points: 5,
+        epic: search, sprint: s14, assignee: david, reporter: alice, component: frontend }
+    - { _id: shop8,  project: shop, number: 8,  title: Evaluate Meilisearch and Elasticsearch, type: spike, status: done, priority: p3, points: 2,
+        epic: search, sprint: s14, assignee: david, reporter: bruno, component: backend }
+    - { _id: shop9,  project: shop, number: 9,  title: "Filters by price, size and colour", type: story, status: backlog, priority: p3, points: 8,
+        epic: search, reporter: alice, component: frontend }
+    - { _id: shop10, project: shop, number: 10, title: Sort results by relevance, type: story, status: backlog, priority: p4, points: 3,
+        epic: search, reporter: alice, component: backend }
+    # SHOP: account
+    - { _id: shop13, project: shop, number: 13, title: Order history, type: story, status: done, priority: p2, points: 5,
+        epic: account, sprint: s12, assignee: gaelle, reporter: alice, component: frontend }
+    - { _id: shop14, project: shop, number: 14, title: Several delivery addresses, type: story, status: done, priority: p3, points: 3,
+        epic: account, sprint: s13, assignee: chloe, reporter: alice, component: backend }
+    - { _id: shop15, project: shop, number: 15, title: "Forgotten password: the link expires too early", type: bug, status: todo, priority: p2, points: 2,
+        epic: account, sprint: s14, reporter: farid, component: backend }
+    # SHOP: no epic
+    - { _id: shop11, project: shop, number: 11, title: Blurry product images on Retina screens, type: bug, status: in_progress, priority: p3, points: 2,
+        sprint: s14, assignee: emma, reporter: farid, component: frontend }
+    - { _id: shop12, project: shop, number: 12, title: Upgrade to Node 22, type: task, status: backlog, priority: p4, points: 2,
+        reporter: bruno, component: infra }
+    - { _id: shop16, project: shop, number: 16, title: Document the product API, type: task, status: backlog, priority: p5, points: 3,
+        reporter: david, component: docs }
+    - { _id: shop17, project: shop, number: 17, title: Wish list, type: story, status: backlog, priority: p4, points: 5,
+        reporter: alice, component: frontend }
+    - { _id: shop18, project: shop, number: 18, title: Error 500 on the empty cart page, type: bug, status: review, priority: p2, points: 1,
+        sprint: s14, assignee: gaelle, reporter: farid, component: backend }
+    - { _id: shop19, project: shop, number: 19, title: Mockups of the new cart, type: task, status: done, priority: p3, points: 3,
+        sprint: s13, assignee: emma, reporter: alice, component: frontend }
+    - { _id: shop24, project: shop, number: 24, title: Show shipping costs in the cart, type: story, status: todo, priority: p3, points: 3,
+        epic: checkout, sprint: s15, reporter: alice, component: frontend }
+    - { _id: shop25, project: shop, number: 25, title: Promo codes on top of sales, type: story, status: todo, priority: p4, points: 5,
+        epic: checkout, sprint: s15, reporter: alice, component: backend }
+    # SHOP: sub-tasks
+    - { parent: shop4, project: shop, number: 20, title: Instalment plan screen, type: task, status: in_progress, priority: p2, points: 3,
+        epic: checkout, sprint: s14, assignee: chloe, reporter: chloe, component: frontend }
+    - { parent: shop4, project: shop, number: 21, title: Call the financing partner's API, type: task, status: todo, priority: p2, points: 3,
+        epic: checkout, sprint: s14, assignee: david, reporter: chloe, component: api }
+    - { parent: shop4, project: shop, number: 22, title: End-to-end tests of the instalment payment, type: task, status: todo, priority: p2, points: 2,
+        epic: checkout, sprint: s14, assignee: farid, reporter: chloe }
+    - { parent: shop7, project: shop, number: 23, title: Suggestions endpoint, type: task, status: todo, priority: p2, points: 2,
+        epic: search, sprint: s14, assignee: david, reporter: david, component: api }
+
+    # MOB
+    - { _id: mob1,  project: mob, number: 1,  title: Welcome screens, type: story, status: done, priority: p2, points: 5,
+        epic: onboarding, sprint: m5, assignee: emma, reporter: alice, component: mobile }
+    - { _id: mob2,  project: mob, number: 2,  title: Sign in with Apple and Google, type: story, status: in_progress, priority: p1, points: 8,
+        epic: onboarding, sprint: m6, assignee: chloe, reporter: alice, component: mobile, due: 2026-12-04 }
+    - { _id: mob3,  project: mob, number: 3,  title: Crash on first launch on Android 12, type: bug, status: review, priority: p1, points: 3,
+        epic: onboarding, sprint: m6, assignee: gaelle, reporter: farid, component: mobile }
+    - { _id: mob4,  project: mob, number: 4,  title: Order tracking notifications, type: story, status: todo, priority: p2, points: 5,
+        epic: notif, sprint: m6, assignee: david, reporter: alice, component: mobile }
+    - { _id: mob5,  project: mob, number: 5,  title: Choose between FCM and OneSignal, type: spike, status: done, priority: p3, points: 2,
+        epic: notif, sprint: m5, assignee: david, reporter: bruno, component: backend }
+    - { _id: mob6,  project: mob, number: 6,  title: Notification preferences, type: story, status: backlog, priority: p3, points: 3,
+        epic: notif, reporter: alice, component: mobile }
+    - { _id: mob7,  project: mob, number: 7,  title: Set up CI with Fastlane, type: task, status: done, priority: p2, points: 3,
+        sprint: m5, assignee: gaelle, reporter: bruno, component: infra }
+    - { _id: mob8,  project: mob, number: 8,  title: Unreadable texts in dark mode, type: bug, status: todo, priority: p3, points: 2,
+        sprint: m6, assignee: emma, reporter: farid, component: mobile }
+    - { _id: mob9,  project: mob, number: 9,  title: Apple Pay payment, type: story, status: backlog, priority: p2, points: 8,
+        reporter: alice, component: mobile }
+    - { _id: mob10, project: mob, number: 10, title: Publish the beta on TestFlight, type: task, status: todo, priority: p2, points: 1,
+        sprint: m6, reporter: bruno, component: infra, due: 2026-12-04 }
+
+  comment:
+    - { issue: shop6, author: farid,  at: 2026-11-24 10:12, text: "Reproduced on Chrome and Safari: two orders, one payment." }
+    - { issue: shop6, author: gaelle, at: 2026-11-24 14:40, text: "I disable the button during the call and add an idempotency key on the server." }
+    - { issue: shop4, author: alice,  at: 2026-11-23 09:30, text: "Partner approved: 3 free instalments from 100 €." }
+    - { issue: shop4, author: chloe,  at: 2026-11-25 17:05, text: "Split into three sub-tasks; the screen is almost ready." }
+    - { issue: shop5, author: farid,  at: 2026-11-27 11:20, text: "Tested with Stripe's declined test cards: all good." }
+    - { issue: mob3,  author: farid,  at: 2026-11-24 16:00, text: "Only on Android 12: the notification permission is asked too early." }
+    - { issue: mob3,  author: gaelle, at: 2026-11-26 10:45, text: "Fixed: the request waits for the end of onboarding. PR in review." }
+    - { issue: shop11, author: emma,  at: 2026-11-25 15:10, text: "I export the images at 2x and as WebP." }

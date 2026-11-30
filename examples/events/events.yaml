@@ -1,8 +1,14 @@
-# Firerow demo configuration.
-title: Demo
+# Events: venues, their events over the years, and the people who run them.
+# Shows links (an owner link, a link to a standalone table), computed fields,
+# aggregates over linked rows, a computed enum, variables, and every kind of
+# view.
+#
+#   firerow examples/events/events.yaml   → http://127.0.0.1:8080
+#   (admin / admin can write; user / user can only read)
+title: Events
 theme: default             # default, geek, classy, soft, retro or flat (apps can override it)
-database: demo.db          # relative to this file
-seed: demo.seed.yaml       # initial data, loaded into apps whose tables are empty
+database: events.db        # relative to this file
+seed: events.seed.yaml     # initial data, loaded into apps whose tables are empty
 server:
   host: 127.0.0.1
   port: 8080
@@ -19,21 +25,18 @@ users:
     tokens:                 # digests from `firerow new-token`; demo token:
       - "sha256:d9b173127ae3412b652c0d6920815b58b59af1de6ba21fac95003c9d47584bdc"   # frw_6abbcf1b20a9c9ddbf55a0b1ade3f6c507d67dff21d3d5f33dc5f50308997355
 
-# The config defines several apps, each with its own isolated tables and views.
-# Tables of app `org` are stored in SQLite as `org_<table>`.
-#
 # Every table gets an implicit `id`. `links` point to rows of other tables (or
 # the same one); a link has a name seen from each side (`reverse`). An `owner`
 # link makes a composition: the rows belong to their owner (created from it,
 # deleted with it). Computed fields hold a calculation (`sum`, `if`, `value`…);
 # names are written bare in calculations and conditions, and as "{name}" in
-# values and texts.
+# values and texts. Tables of app `events` are stored as `events_<table>`.
 variables:                  # for every app, read with "{name}"
   big_event: 100000         # attendees
 
 apps:
-  org:
-    title: Organisation
+  events:
+    title: Events
     description: Venues, their events over the years, and the people who run them.
     color: blue                 # accent color: blue, green, orange, purple, red, teal, pink, yellow, gray or #hex
     users: { admin: write, user: read, bot: write }   # allowed users: write (create, edit, delete, link) or read
@@ -196,53 +199,3 @@ apps:
         sort: starts_at
         group: year
 
-  family:
-    title: Family
-    theme: classy               # this app's look
-    description: A family tree over four generations.
-    color: green
-    users: { admin: write, bot: read }
-    tables:
-      person:
-        label: People
-        links:                    # recursive: a person belongs to a person (a tree)
-          parent: { to: person, owner: true, reverse: children, label: Parent, reverse_label: Children }
-        display: "{name}"
-        fields:
-          name: { type: string, required: true }
-          birth: { type: date, label: Birth date }
-          kids: { count: children, label: Children }
-          parent_name: { value: "{parent.name}", label: Parent name }
-          grandparent: { value: "{parent.parent_name}", label: Grandparent }   # chained (at most 5 levels)
-          age:                      # days since birth / 365.25, rounded
-            label: Age
-            round: [{ div: [{ sub: [today, birth] }, 365.25] }, 0]
-
-    views:
-      family:
-        title: Family tree
-        description: Everyone, from the oldest generation down.
-        type: tree
-        path: [person]            # recursive table: the tree goes as deep as the data
-        fields: { person: [birth] }
-        max_depth: 20
-
-      people:
-        title: People
-        type: split
-        table: person
-        fields: [birth, kids]
-        sort: birth
-
-      youngest:
-        title: Without children
-        type: list
-        table: person
-        filter: { kids: 0 }       # a computed field (the number of children)
-        sort: birth
-
-      genealogy:
-        title: Genealogy (columns)
-        type: columns
-        path: [person]
-        fields: { person: [birth] }

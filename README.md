@@ -45,7 +45,7 @@ included), with the examples:
 
 ```bash
 curl -L https://github.com/arnaudhe/firerow/releases/latest/download/firerow-linux-amd64.tar.gz | tar xz
-./firerow-linux-amd64/firerow firerow-linux-amd64/examples/demo.yaml
+./firerow-linux-amd64/firerow firerow-linux-amd64/examples/events/events.yaml
 ```
 
 **Docker.** Images for `amd64` and `arm64` are on the GitHub registry. The
@@ -65,12 +65,25 @@ override the config's `server`, everywhere) and runs as a non-root user (uid
 ## Quick start
 
 ```bash
-cargo run -- examples/demo.yaml
+cargo run -- examples/events/events.yaml
 ```
 
-Open <http://127.0.0.1:8080> and log in as `admin` / `admin` (both apps) or
-`user` / `user` (Organisation, read-only). The demo fills itself on the first run
-from `examples/demo.seed.yaml`; delete `examples/demo.db` to start over.
+Open <http://127.0.0.1:8080> and log in as `admin` / `admin` (read and write)
+or `user` / `user` (read only). An example fills itself on the first run from
+its `.seed.yaml`; delete its `.db` file to start over.
+
+## Examples
+
+Each example is a config and its seed, in `examples/<name>/`:
+
+| example | what it shows |
+|---|---|
+| [`events`](examples/events/events.yaml) | venues, their events over the years, and their staff: an owner link and a link to a standalone table, aggregates, a computed enum, variables, and every kind of view (columns, tree, split, board, lists with filters and tabs) |
+| [`family`](examples/family/family.yaml) | a family tree over four generations in one recursive table: trees, Miller columns, lookups up the tree, ages computed from dates |
+| [`erp`](examples/erp/erp.yaml) | electronic components, PCBs and their bills of materials, spare parts, assemblies, forecasts: many-to-many link tables, costs rolling up and needs rolling down the BOMs, stock alerts |
+| [`tracker`](examples/tracker/tracker.yaml) | an agile ticket tracker: projects, epics, sprints, issues with sub-tasks, comments; `me` (my work, the reporter by default), health of each issue, sprint boards |
+
+`cargo test` loads every example and opens every one of its pages.
 
 ## Screenshots
 
@@ -116,7 +129,7 @@ apps:
       events: { type: list, table: event, sort: starts_at, group: status }
 ```
 
-`examples/demo.yaml` uses nearly every feature and is a good reference.
+The [examples](#examples) use nearly every feature and are a good reference.
 
 ---
 
@@ -512,12 +525,12 @@ Argon2id because they can be guessed). A token acts as its user, with the
 same per-app access; a user may have several tokens (one per client, removed
 to revoke it). A logged-in browser can also call the API with its session
 cookie; cross-site changes are refused. Without `users`, the API is open,
-like the pages. The demo's `bot` token is
+like the pages. The examples' `bot` token is
 `frw_6abbcf1b20a9c9ddbf55a0b1ade3f6c507d67dff21d3d5f33dc5f50308997355`:
 
 ```bash
 curl -H "Authorization: Bearer frw_6abbcf1b20a9c9ddbf55a0b1ade3f6c507d67dff21d3d5f33dc5f50308997355" \
-  "http://127.0.0.1:8080/api/org/event?status=planned&sort=starts_at"
+  "http://127.0.0.1:8080/api/events/event?status=planned&sort=starts_at"
 ```
 
 ### Storage
@@ -532,7 +545,7 @@ curl -H "Authorization: Bearer frw_6abbcf1b20a9c9ddbf55a0b1ade3f6c507d67dff21d3d
 ### Development
 
 ```bash
-cargo test          # unit tests, then end-to-end tests of the demo (tests/demo.rs)
+cargo test          # unit tests, then end-to-end tests of the examples (tests/demo.rs)
 cargo clippy        # no warnings expected
 cargo fmt           # rustfmt.toml: 120 columns
 scripts/smoke.sh    # quick check of the built binary (--release for the release build)
@@ -560,8 +573,9 @@ pre-releases). Bump `version` in `Cargo.toml` first.
 | `src/web/session.rs`, `src/web/assets.rs` | login / logout; assets and icons |
 | `src/assets/` | `app.css`, `app.js`, `themes/*.css`, `icon.svg` — compiled into the binary, served under `/assets/` with a content hash |
 | `src/lib.rs`, `src/main.rs` | `firerow::open` (config, database, router); the command line |
-| `tests/demo.rs` | end-to-end tests on a fresh copy of the demo, through the router in memory: pages, forms, access rights, origin and redirect checks, board moves, API |
-| `scripts/smoke.sh` | starts the built binary on the demo and checks a few pages and API calls |
+| `tests/demo.rs` | end-to-end tests on fresh copies of the examples, through the router in memory: pages, forms, access rights, origin and redirect checks, board moves, API |
+| `scripts/smoke.sh` | starts the built binary on the events example and checks a few pages and API calls |
+| `examples/` | the examples: `events`, `family`, `erp`, `tracker` |
 | `.github/workflows/` | CI (format, clippy, tests, smoke test, Docker build) on pushes to `main` and pull requests; release builds (binaries, images) |
 | `scripts/seed/` | `csv2seed.py`, `dir2seed.py`: seed YAML from CSV files or a directory tree |
 

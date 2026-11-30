@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Quick check of the built binary: it starts on the demo, serves pages to a
+# Quick check of the built binary: it starts on the events example, serves pages to a
 # logged-in user and answers the API. The full end-to-end tests are in
 # tests/demo.rs (`cargo test`); this script checks what they cannot: the real
 # executable, its listener and its startup.
@@ -13,8 +13,8 @@ profile=debug
 cargo build --quiet ${1:+"$1"} || exit 1
 tmp=$(mktemp -d)
 trap 'kill "$pid" 2>/dev/null; rm -rf "${tmp:?}"' EXIT
-cp examples/demo.yaml examples/demo.seed.yaml "$tmp/"
-"./target/$profile/firerow" "$tmp/demo.yaml" > "$tmp/server.log" 2>&1 &
+cp examples/events/events.yaml examples/events/events.seed.yaml "$tmp/"
+"./target/$profile/firerow" "$tmp/events.yaml" > "$tmp/server.log" 2>&1 &
 pid=$!
 B=http://127.0.0.1:8080
 for _ in $(seq 50); do curl -s -o /dev/null $B/login && break; sleep 0.1; done
@@ -27,9 +27,9 @@ T="Authorization: Bearer frw_6abbcf1b20a9c9ddbf55a0b1ade3f6c507d67dff21d3d5f33dc
 curl -s -c "$tmp/admin.txt" -o /dev/null -X POST $B/login -d username=admin -d password=admin
 check "login page" "$(code $B/login)" 200
 check "anonymous" "$(code $B/a/org)" 303
-check "page" "$(code -b "$tmp/admin.txt" $B/a/org/v/events)" 200
+check "page" "$(code -b "$tmp/admin.txt" $B/a/events/v/events)" 200
 check "assets" "$(code $B/assets/app.css)" 200
-check "api" "$(code -H "$T" $B/api/org/event/1)" 200
-check "api write" "$(code -H "$T" -H 'content-type: application/json' -X PATCH $B/api/org/event/1 -d '{"fields":{"days":9}}')" 200
+check "api" "$(code -H "$T" $B/api/events/event/1)" 200
+check "api write" "$(code -H "$T" -H 'content-type: application/json' -X PATCH $B/api/events/event/1 -d '{"fields":{"days":9}}')" 200
 
 if [ $fail = 0 ]; then echo "smoke test passed"; else echo "smoke test FAILED:"; cat "$tmp/server.log"; exit 1; fi
