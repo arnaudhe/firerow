@@ -370,6 +370,9 @@ Read-only users get no drag and drop.
 pipeline: { type: board, table: event, column: status, fields: [category, starts_at], sort: starts_at }
 ```
 
+`totals` (like a list's, on fields and links) shows totals in each
+column's head, kept up to date when a card is moved: `totals: { points: sum }`.
+
 **Checklists** (`checklist`): every row of `table` with a checkbox for the
 stored `bool` field `field`; ticking or unticking saves at once. The header
 counts the ticked rows (with a progress bar); `fields` are shown under each
@@ -401,13 +404,13 @@ active:
   badges, numbers in order, "None" last). The selected group is in the URL.
 - `totals` adds a row under the table, over the rows shown (the selected
   group, and what the table's filter leaves): `column: total` or a list.
-  `count` (non-empty values; with `display`, the rows) works on any column,
-  `sum` and `mean` (or `average`) on numbers, `min` and `max` on numbers,
-  dates and datetimes. Sums and means use the field's `decimals` and
-  `display`.
+  `count` (non-empty values; with `display`, the rows) and `distinct`
+  (different values) work on any column, `sum` and `mean` (or `average`) on
+  numbers, `min` and `max` on numbers, dates and datetimes. Sums and means
+  use the field's `decimals` and `display`.
 
   ```yaml
-  totals: { display: count, amount: [sum, mean], paid: [min, max] }
+  totals: { display: count, supplier: distinct, amount: [sum, mean], paid: [min, max] }
   ```
 - In a `list`, `columns` lists fields; the row label and the owner come first
   unless `display` / the owner link's name place (or, if absent, hide) them.

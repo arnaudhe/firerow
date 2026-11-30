@@ -180,6 +180,7 @@ apps:
         group: status             # tabs (a drop-down beyond 7 values)
         totals:                   # a row under the table, over the rows shown
           display: count
+          site: distinct          # different values
           attendees: [sum, mean, max]
           starts_at: [min, max]
 

@@ -177,37 +177,44 @@ fn plain_number(x: f64, places: usize) -> String {
     if s == "-0" { "0".to_string() } else { s.to_string() }
 }
 
-/// One total under a column of a list, over `rows`. The page's script
-/// computes it again over the rows left by the table's filter: the element
-/// says how (`data-total`, and for sums and means the field's `decimals`
-/// and `display`, around U+E000).
-fn total_line(cfg: &Ctx, table: &str, c: Col, total: crate::config::Total, rows: &[Row], rels: &RelLabels) -> Markup {
-    use crate::config::Total;
+/// A value a total is computed over: its raw text (numbers as numbers,
+/// dates sortable, links as the linked row's label) and how it is shown.
+#[derive(Clone)]
+pub(super) struct Cell {
+    pub(super) raw: String,
+    pub(super) shown: Markup,
+}
+
+/// The value of column `c` in `row`, for totals; None when it is empty.
+pub(super) fn total_cell(cfg: &Ctx, table: &str, c: Col, row: &Row, rels: &RelLabels) -> Option<Cell> {
     use rusqlite::types::Value;
-    let t = &cfg.tables[table];
-    let value_of = |r: &Row| -> Value {
-        match c {
-            Col::Label => Value::Text(r.display()),
-            Col::Parent => r.parent_id.map_or(Value::Null, Value::Integer),
-            Col::Field(i) => r.values[i].clone(),
+    let label = |key: usize, id: i64| rels.get(&key).and_then(|(_, l)| l.get(&id).cloned()).unwrap_or(format!("#{id}"));
+    let (raw, shown) = match c {
+        Col::Label => (row.display(), html! { (row.display()) }),
+        Col::Parent => {
+            let l = label(db::OWNER, row.parent_id?);
+            (l.clone(), html! { (l) })
+        }
+        Col::Field(i) => {
+            let raw = match &row.values[i] {
+                Value::Null => return None,
+                Value::Integer(id) if rels.contains_key(&i) => label(i, *id),
+                v => db::show(v),
+            };
+            (raw, value(cfg, table, row, i, rels, false))
         }
     };
-    let filled: Vec<(&Row, Value)> = rows
-        .iter()
-        .map(|r| (r, value_of(r)))
-        .filter(|(_, v)| !matches!(v, Value::Null) && !matches!(v, Value::Text(s) if s.is_empty()))
-        .collect();
-    let number = |v: &Value| match v {
-        Value::Integer(i) => Some(*i as f64),
-        Value::Real(x) => Some(*x),
-        Value::Text(s) => s.parse().ok(),
-        _ => None,
-    };
-    let field = match c {
-        Col::Field(i) => Some(&t.fields[i]),
-        _ => None,
-    };
-    // Sums and means: the field's decimals and display; the script does the same.
+    (!raw.is_empty()).then_some(Cell { raw, shown })
+}
+
+/// One total over `cells` (see [`total_cell`]), for the field `field` if
+/// the column is one. The page's script computes it again after a change
+/// (a list's filter, a card moved on a board): the element says how
+/// (`data-total`, and for sums and means the field's `decimals` and
+/// `display`, around U+E000).
+pub(super) fn total_line(total: crate::config::Total, cells: &[Cell], field: Option<&crate::config::Field>) -> Markup {
+    use crate::config::Total;
+    let number = |c: &Cell| c.raw.parse::<f64>().ok();
     let (places, decimals, template) = match (total, field) {
         (Total::Sum | Total::Mean, Some(f)) => {
             (Some(if total == Total::Sum { 6 } else { 2 }), f.decimals, Some(f.shown("\u{E000}")))
@@ -215,9 +222,13 @@ fn total_line(cfg: &Ctx, table: &str, c: Col, total: crate::config::Total, rows:
         _ => (None, None, None),
     };
     let shown: Markup = match total {
-        Total::Count => html! { (filled.len()) },
+        Total::Count => html! { (cells.len()) },
+        Total::Distinct => {
+            let set: std::collections::HashSet<&str> = cells.iter().map(|c| c.raw.as_str()).collect();
+            html! { (set.len()) }
+        }
         Total::Sum | Total::Mean => {
-            let nums: Vec<f64> = filled.iter().filter_map(|(_, v)| number(v)).collect();
+            let nums: Vec<f64> = cells.iter().filter_map(number).collect();
             let sum: f64 = nums.iter().sum();
             let x = if total == Total::Sum { Some(sum) } else { (!nums.is_empty()).then(|| sum / nums.len() as f64) };
             match (x, field) {
@@ -227,18 +238,16 @@ fn total_line(cfg: &Ctx, table: &str, c: Col, total: crate::config::Total, rows:
         }
         Total::Min | Total::Max => {
             // Numbers as numbers, dates and datetimes as their (sortable) text.
-            let key = |v: &Value| (number(v), db::show(v));
-            let best = filled.iter().reduce(|a, b| {
-                let (ka, kb) = (key(&a.1), key(&b.1));
-                let a_first = match (ka.0, kb.0) {
+            let best = cells.iter().reduce(|a, b| {
+                let a_first = match (number(a), number(b)) {
                     (Some(x), Some(y)) => x <= y,
-                    _ => ka.1 <= kb.1,
+                    _ => a.raw <= b.raw,
                 };
                 if a_first == (total == Total::Min) { a } else { b }
             });
-            match (best, c) {
-                (Some((r, _)), Col::Field(i)) => value(cfg, table, r, i, rels, false),
-                _ => html! {},
+            match best {
+                Some(c) => c.shown.clone(),
+                None => html! {},
             }
         }
     };
@@ -412,8 +421,10 @@ pub(super) fn table_card(
                                     @let num = matches!(c, Col::Field(i) if is_num(*i));
                                     td.num[num] {
                                         @if let Some(list) = totals.get(name) {
+                                            @let cells: Vec<Cell> = rows.iter().filter_map(|r| total_cell(cfg, table, *c, r, &rels)).collect();
+                                            @let field = match c { Col::Field(i) => Some(&t.fields[*i]), _ => None };
                                             @for total in list.list() {
-                                                (total_line(cfg, table, *c, *total, rows, &rels))
+                                                (total_line(*total, &cells, field))
                                             }
                                         }
                                     }

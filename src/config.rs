@@ -431,6 +431,9 @@ pub enum ViewKind {
         /// Fields shown on the cards.
         #[serde(default)]
         fields: Vec<String>,
+        /// Totals in each column's head: field → `sum`… (like a list's).
+        #[serde(default)]
+        totals: IndexMap<String, Totals>,
         #[serde(flatten)]
         rows: RowOptions,
     },
@@ -462,6 +465,8 @@ pub enum ViewKind {
 pub enum Total {
     /// Non-empty values (rows, for `display`).
     Count,
+    /// Different non-empty values.
+    Distinct,
     Sum,
     /// Also `average`, `avg`.
     Mean,
@@ -474,6 +479,7 @@ impl Total {
     pub fn label(self) -> &'static str {
         match self {
             Total::Count => "Count",
+            Total::Distinct => "Distinct",
             Total::Sum => "Total",
             Total::Mean => "Average",
             Total::Min => "Min",
@@ -485,6 +491,7 @@ impl Total {
     pub fn keyword(self) -> &'static str {
         match self {
             Total::Count => "count",
+            Total::Distinct => "distinct",
             Total::Sum => "sum",
             Total::Mean => "mean",
             Total::Min => "min",
@@ -509,6 +516,7 @@ impl<'de> Deserialize<'de> for Totals {
         let one = |v: &serde_yaml::Value| -> Result<Total, D::Error> {
             Ok(match v.as_str().unwrap_or_default() {
                 "count" => Total::Count,
+                "distinct" => Total::Distinct,
                 "sum" => Total::Sum,
                 "mean" | "average" | "avg" => Total::Mean,
                 "min" => Total::Min,
@@ -516,7 +524,7 @@ impl<'de> Deserialize<'de> for Totals {
                 _ => {
                     let v = serde_yaml::to_string(v).unwrap_or_default();
                     return Err(D::Error::custom(format!(
-                        "unknown total '{}' (count, sum, mean, min or max)",
+                        "unknown total '{}' (count, distinct, sum, mean, min or max)",
                         v.trim()
                     )));
                 }
@@ -527,6 +535,34 @@ impl<'de> Deserialize<'de> for Totals {
             v => Ok(Totals(vec![one(&v)?])),
         }
     }
+}
+
+/// Totals fit the type of their column: `count` and `distinct` any,
+/// `sum` and `mean` numbers, `min` and `max` numbers, dates and datetimes.
+fn check_totals(t: &Table, totals: &IndexMap<String, Totals>) -> Result<()> {
+    for (name, list) in totals {
+        let kind = t.fields.get(name).map(|f| f.kind);
+        for total in list.list() {
+            let ok = match total {
+                Total::Count | Total::Distinct => true,
+                Total::Sum | Total::Mean => kind == Some(FieldType::Number),
+                Total::Min | Total::Max => {
+                    matches!(kind, Some(FieldType::Number | FieldType::Date | FieldType::Datetime))
+                }
+            };
+            if !ok {
+                let needs = match total {
+                    Total::Sum | Total::Mean => "a number field",
+                    _ => "a number, date or datetime field",
+                };
+                bail!(
+                    "totals: '{}' needs {needs}, '{name}' is not one (count and distinct work on any column)",
+                    total.keyword()
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Which rows of a table a `list` / `split` view shows, in which order, and
@@ -1168,8 +1204,13 @@ impl App {
             {
                 bail!("unknown table '{table}'");
             }
-            ViewKind::Board { table, column, fields, rows } => {
+            ViewKind::Board { table, column, fields, totals, rows } => {
                 check_fields(table, fields)?;
+                let t = &self.tables[table];
+                if let Some(name) = totals.keys().find(|n| !t.has_name(n)) {
+                    bail!("totals: unknown field '{name}' in table '{table}'");
+                }
+                check_totals(t, totals)?;
                 rows.validate(self, table)?;
                 let f = self.tables[table].fields.get(column);
                 if !f.is_some_and(|f| f.kind == FieldType::Enum && !f.is_computed()) {
@@ -1202,7 +1243,7 @@ impl App {
                         );
                     }
                 }
-                for (name, list) in totals {
+                for name in totals.keys() {
                     let shown = match columns {
                         Some(cols) => cols.contains(name),
                         None => name == "display" || t.has_name(name),
@@ -1210,27 +1251,8 @@ impl App {
                     if !shown {
                         bail!("totals: '{name}' is not a column of the list");
                     }
-                    let kind = t.fields.get(name).map(|f| f.kind);
-                    for total in list.list() {
-                        let ok = match total {
-                            Total::Count => true,
-                            Total::Sum | Total::Mean => kind == Some(FieldType::Number),
-                            Total::Min | Total::Max => {
-                                matches!(kind, Some(FieldType::Number | FieldType::Date | FieldType::Datetime))
-                            }
-                        };
-                        if !ok {
-                            let needs = match total {
-                                Total::Sum | Total::Mean => "a number field",
-                                _ => "a number, date or datetime field",
-                            };
-                            bail!(
-                                "totals: '{}' needs {needs}, '{name}' is not one (count works on any column)",
-                                total.keyword()
-                            );
-                        }
-                    }
                 }
+                check_totals(t, totals)?;
             }
         }
         Ok(())
@@ -1336,7 +1358,7 @@ mod tests {
 
     #[test]
     fn valid_config_loads() {
-        let views = "      v: { type: columns, path: [site, events], fields: { event: [title] } }\n      l: { type: list, table: event, columns: [display, site, n], sort: n, group: title, filter: { n: { not: 0 } }, totals: { display: count, site: count, n: [sum, average, min, max] } }";
+        let views = "      v: { type: columns, path: [site, events], fields: { event: [title] } }\n      l: { type: list, table: event, columns: [display, site, n], sort: n, group: title, filter: { n: { not: 0 } }, totals: { display: count, site: distinct, n: [sum, average, min, max] } }";
         assert!(load(BASE, views).is_ok());
     }
 
@@ -1391,8 +1413,13 @@ mod tests {
             ),
             (
                 BASE,
+                "      v: { type: board, table: event, column: n, totals: { nope: sum } }",
+                "totals: unknown field 'nope'",
+            ),
+            (
+                BASE,
                 "      v: { type: list, table: event, totals: { n: median } }",
-                "unknown total 'median' (count, sum, mean, min or max)",
+                "unknown total 'median' (count, distinct, sum, mean, min or max)",
             ),
             (BASE, "      v: { type: columns, path: [site], fields: { event: [title] } }", "not in the path"),
             (BASE, "      v: { type: list, table: event, filter: { n: { lt: x } } }", "'x' is not a number"),
