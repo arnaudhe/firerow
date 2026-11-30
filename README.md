@@ -161,15 +161,18 @@ app has an **Overview** page (key figures, views, tables and their links).
 
 ```yaml
 issue:
-  label: Issues                       # defaults to the table key
+  label: Issues                       # defaults to the key, readable: due_date → "Due date"
   display: "{title}"                  # row label (default: the first field)
   links:
     project:  { to: project, owner: true, reverse: issues }
     assignee: { to: member, reverse: assigned, reverse_label: Assigned issues }
   fields:
-    title: { type: string, required: true, label: Title }
+    title: { type: string, required: true, label: Summary }
     due: date                         # short form `name: type`
 ```
+
+Labels default to the names, made readable: `due_date` is shown "Due date",
+and so are app titles, table labels and view titles.
 
 | type | stored as | input / display |
 |---|---|---|
@@ -512,7 +515,9 @@ see everything but get no Create, Edit, Delete, Link or unlink buttons (a
 changes with 403. Without `users`,
 authentication is disabled (with a warning). Sessions are kept in memory (a
 restart logs everyone out) in an `HttpOnly`, `SameSite=Lax` cookie; serve the
-app behind HTTPS in production.
+app behind HTTPS in production. Behind an HTTPS proxy that says so
+(`X-Forwarded-Proto: https`, as Caddy does; with nginx, `proxy_set_header
+X-Forwarded-Proto $scheme;`), the cookie is also `Secure`.
 
 ### JSON API
 

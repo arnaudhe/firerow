@@ -272,6 +272,16 @@ impl Field {
     }
 }
 
+/// A name for people: `due_date` → "Due date", `nb-events` → "Nb events".
+pub fn humanize(name: &str) -> String {
+    let words = name.replace(['_', '-'], " ");
+    let mut chars = words.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => words,
+    }
+}
+
 /// `template` with `{value}` replaced by `value`; `{{` and `}}` are literal
 /// braces. An error names anything else between braces.
 pub fn display_template(template: &str, value: &str) -> Result<String> {
@@ -752,6 +762,7 @@ impl Config {
             app.parse_exprs(&project_vars).with_context(|| format!("app '{name}'"))?;
             app.check_exprs().with_context(|| format!("app '{name}'"))?;
             app.validate().with_context(|| format!("app '{name}'"))?;
+            app.fill_labels();
             for u in app.users.iter().flat_map(AppUsers::names) {
                 if !cfg.users.contains_key(u) {
                     bail!("app '{name}': unknown user '{u}' (declare it in 'users')");
@@ -1099,6 +1110,22 @@ impl App {
         self.title.as_deref().unwrap_or(&self.name)
     }
 
+    /// Names for people where the config gives none: the app's title, and
+    /// the labels of its tables, fields, links and views (`due_date` → "Due
+    /// date"). Done last: checks and messages use the names.
+    fn fill_labels(&mut self) {
+        self.title.get_or_insert_with(|| humanize(&self.name));
+        for (key, t) in self.tables.iter_mut() {
+            t.label.get_or_insert_with(|| humanize(key));
+            for (name, f) in t.fields.iter_mut() {
+                f.label.get_or_insert_with(|| humanize(name));
+            }
+        }
+        for (name, v) in self.views.iter_mut() {
+            v.title.get_or_insert_with(|| humanize(name));
+        }
+    }
+
     /// Name of the SQLite table storing `table`.
     pub fn sql(&self, table: &str) -> String {
         format!("{}_{table}", self.name)
@@ -1338,7 +1365,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::Config;
+    use super::{Config, humanize};
 
     /// Loads `tables` (and `views`) of a one-app config.
     fn load(tables: &str, views: &str) -> Result<Config, String> {
@@ -1355,6 +1382,26 @@ mod tests {
     }
 
     const BASE: &str = "      site: { fields: { name: string, city: string } }\n      event:\n        links: { site: { to: site, owner: true, reverse: events } }\n        fields: { title: string, n: number }";
+
+    #[test]
+    fn names_make_labels() {
+        assert_eq!(humanize("due_date"), "Due date");
+        assert_eq!(humanize("nb-events"), "Nb events");
+        assert_eq!(humanize("étape"), "Étape");
+        let cfg = load(
+            "      to_do: { links: { owner_x: { to: to_do } }, fields: { due_date: date, n: { type: number, label: Count } } }",
+            "      my_view: { type: list, table: to_do }",
+        )
+        .unwrap();
+        let a = &cfg.apps["a"];
+        assert_eq!(a.title(), "A");
+        assert_eq!(a.table_label("to_do"), "To do");
+        let t = &a.tables["to_do"];
+        assert_eq!(t.fields["due_date"].label_or("due_date"), "Due date");
+        assert_eq!(t.fields["n"].label_or("n"), "Count");
+        assert_eq!(t.fields["owner_x"].label_or("owner_x"), "Owner x");
+        assert_eq!(a.views["my_view"].title.as_deref(), Some("My view"));
+    }
 
     #[test]
     fn valid_config_loads() {
