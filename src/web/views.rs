@@ -141,7 +141,7 @@ pub(super) fn view_summary(cfg: &Ctx, k: &ViewKind) -> String {
             s += " · filtered";
         }
         if let Some(g) = &o.group {
-            let label = cfg.tables[table].fields.get(g).map_or(g.as_str(), |d| d.label_or(g)).to_string();
+            let label = Shown::of(&cfg.tables[table], g).map_or(g.clone(), |s| s.label(cfg, table));
             s += &format!(" · by {}", label.to_lowercase());
         }
         s
@@ -295,14 +295,16 @@ impl Grouped {
     ) -> Result<Self, AppError> {
         use rusqlite::types::Value;
         let t = &cfg.tables[table];
-        let Some(idx) = field.and_then(|f| t.fields.get_index_of(f)) else {
+        let Some(by) = field.and_then(|f| Shown::of(t, f)) else {
             return Ok(Grouped { groups: vec![], selected: None, total: rows.len(), rows: rows.to_vec() });
         };
-        let key = |r: &Row| match &r.values[idx] {
-            Value::Null => NULL_GROUP.to_string(),
-            v => db::show(v),
+        let key = |r: &Row| match by {
+            Shown::Field(i) => match &r.values[i] {
+                Value::Null => NULL_GROUP.to_string(),
+                v => db::show(v),
+            },
+            Shown::Owner => r.parent_id.map_or(NULL_GROUP.to_string(), |id| id.to_string()),
         };
-        let f = &t.fields[idx];
         let rels = db::relation_labels(conn, cfg, table)?;
         // One sample row per key, to render its label like any value.
         let mut firsts: Vec<(String, &Row, usize)> = vec![];
@@ -313,11 +315,20 @@ impl Grouped {
                 None => firsts.push((k, r, 1)),
             }
         }
-        // Enum values in their configured order; numbers numerically; empty last.
+        // Enum values in their configured order; numbers numerically; owners
+        // by label; empty last.
         let rank = |k: &str, r: &Row| -> (u8, f64, String) {
             if k == NULL_GROUP {
                 return (2, 0.0, String::new());
             }
+            let idx = match by {
+                Shown::Field(i) => i,
+                Shown::Owner => {
+                    let label = r.parent_id.and_then(|id| rels.get(&db::OWNER)?.1.get(&id).cloned());
+                    return (1, 0.0, label.unwrap_or_default().to_lowercase());
+                }
+            };
+            let f = &t.fields[idx];
             if f.kind == FieldType::Enum {
                 let pos = f.options().iter().position(|o| o.value == k).unwrap_or(usize::MAX);
                 return (0, pos as f64, String::new());
@@ -334,10 +345,9 @@ impl Grouped {
         let groups = firsts
             .iter()
             .map(|(k, r, n)| {
-                let label = if k == NULL_GROUP {
-                    html! { span.muted { "None" } }
-                } else {
-                    value(cfg, table, r, idx, &rels, false)
+                let label = match shown_value(cfg, table, r, by, &rels, false) {
+                    Some(v) if k != NULL_GROUP => v,
+                    _ => html! { span.muted { "None" } },
                 };
                 (k.clone(), label, *n)
             })
@@ -605,10 +615,7 @@ impl Tree<'_> {
         let t = &cfg.tables[&step.table];
         let next = step_at(cfg, steps, depth + 1);
         let rels = db::relation_labels(conn, cfg, &step.table)?;
-        let shown: Vec<usize> = fields
-            .get(&step.table)
-            .map(|f| f.iter().filter_map(|n| t.fields.get_index_of(n)).collect())
-            .unwrap_or_default();
+        let shown = fields.get(&step.table).map(|f| Shown::list(t, f)).unwrap_or_default();
         let mut items = vec![];
         for r in rows {
             let children = match (&next, depth + 1 < max_depth) {
@@ -624,9 +631,9 @@ impl Tree<'_> {
                     @let (kind, via) = step_label(cfg, step);
                     span.kind { (kind) }
                     @if let Some(v) = via { span.via { "via " (v) } }
-                    @for fi in &shown {
-                        @if r.values[*fi] != rusqlite::types::Value::Null {
-                            span.tmeta { (value(cfg, &step.table, r, *fi, &rels, true)) }
+                    @for s in &shown {
+                        @if let Some(v) = shown_value(cfg, &step.table, r, *s, &rels, true) {
+                            span.tmeta { (v) }
                         }
                     }
                     @if let Some(c) = children { (c) }
@@ -701,7 +708,7 @@ pub(super) fn board_view(cfg: &Ctx, conn: &Connection, b: &Board, here: &str) ->
     if !field.required || rows.iter().any(|r| value_of(r).is_none()) {
         columns.push((None, "None", "gray"));
     }
-    let shown: Vec<usize> = b.fields.iter().filter_map(|f| t.fields.get_index_of(f)).collect();
+    let shown = Shown::list(t, b.fields);
     let set_url = format!("{}/set/{table}/{{id}}", cfg.base);
     Ok(html! {
         div.board data-set=(set_url) data-field=(b.column) {
@@ -717,17 +724,7 @@ pub(super) fn board_view(cfg: &Ctx, conn: &Connection, b: &Board, here: &str) ->
                             li.board-card data-id=(r.id) draggable=[cfg.write.then_some("true")] {
                                 a.board-link href={ (cfg.base) "/t/" (table) "/" (r.id) } draggable="false" { (r.display()) }
                                 @if !shown.is_empty() {
-                                    div.item-meta {
-                                        @for i in &shown {
-                                            @if r.values[*i] != Value::Null {
-                                                @let (name, f) = t.fields.get_index(*i).unwrap();
-                                                span.meta {
-                                                    @if f.kind != FieldType::Enum { span.k { (f.label_or(name)) } }
-                                                    (render::value(cfg, table, r, *i, &rels, false))
-                                                }
-                                            }
-                                        }
-                                    }
+                                    div.item-meta { (item_meta(cfg, table, r, &shown, &rels)) }
                                 }
                             }
                         }
@@ -772,7 +769,7 @@ pub(super) fn checklist_view(
     let ticked = |r: &Row| matches!(r.values[idx], Value::Integer(1));
     let done = rows.iter().filter(|r| ticked(r)).count();
     let percent = if rows.is_empty() { 0 } else { done * 100 / rows.len() };
-    let shown: Vec<usize> = c.fields.iter().filter_map(|f| t.fields.get_index_of(f)).collect();
+    let shown = Shown::list(t, c.fields);
     let set_url = format!("{}/set/{table}/{{id}}", cfg.base);
     let what = field.label_or(c.field);
     Ok(html! {
@@ -797,17 +794,7 @@ pub(super) fn checklist_view(
                         div.check-body {
                             a.check-link href={ (cfg.base) "/t/" (table) "/" (r.id) } { (r.display()) }
                             @if !shown.is_empty() {
-                                div.item-meta {
-                                    @for i in &shown {
-                                        @if r.values[*i] != Value::Null {
-                                            @let (name, f) = t.fields.get_index(*i).unwrap();
-                                            span.meta {
-                                                @if f.kind != FieldType::Enum { span.k { (f.label_or(name)) } }
-                                                (render::value(cfg, table, r, *i, &rels, false))
-                                            }
-                                        }
-                                    }
-                                }
+                                div.item-meta { (item_meta(cfg, table, r, &shown, &rels)) }
                             }
                         }
                     }

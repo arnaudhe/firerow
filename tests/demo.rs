@@ -604,3 +604,51 @@ fn a_database_that_does_not_fit_the_config_is_refused() {
     std::fs::write(&config, &yaml).unwrap();
     assert!(firerow::open(&config).is_ok());
 }
+
+/// The owner link is named like any link in views: shown under items,
+/// grouped on, sorted on.
+#[tokio::test]
+async fn views_show_group_and_sort_on_the_owner_link() {
+    let demo = Demo::with(
+        r#"
+apps:
+  pack:
+    users: { admin: write, user: read }
+    tables:
+      box:
+        display: "{name}"
+        fields: { name: string }
+      item:
+        display: "{name}"
+        links:
+          box: { to: box, owner: true, reverse: items, label: Box }
+        fields:
+          name: string
+          packed: bool
+    views:
+      packing: { type: checklist, table: item, field: packed, fields: [box], group: box }
+      items: { type: list, table: item, columns: [display, box], sort: box, desc: true }
+      boxes: { type: split, table: item, fields: [box], group: box }
+      tree: { type: tree, path: [box, items], fields: { item: [name, box] } }
+"#,
+        "pack:\n  box:\n    - { _id: b, name: Kitchen }\n    - { _id: a, name: Attic }\n  item:\n    - { box: b, name: Pan }\n    - { box: a, name: Lamp }\n    - { box: b, name: Knife }\n",
+    );
+    let admin = demo.login("admin").await;
+    let page = demo.get("/a/pack/v/packing", Some(&admin)).await.body;
+    // Groups by owner, ordered by label (Attic, then Kitchen), with counts.
+    let (attic, kitchen) = (page.find("Attic").unwrap(), page.find("Kitchen").unwrap());
+    assert!(attic < kitchen, "{page}");
+    assert!(page.contains(r#"<span class="meta"><span class="k">Box</span>Kitchen</span>"#), "{page}");
+    // One group: only its rows.
+    let page = demo.get("/a/pack/v/packing?g=1", Some(&admin)).await.body;
+    assert!(page.contains("Pan") && page.contains("Knife") && !page.contains(">Lamp<"), "{page}");
+    // Sorted on the owner (its id), descending: Attic (2) first.
+    let page = demo.get("/a/pack/v/items", Some(&admin)).await.body;
+    assert!(page.find(">Lamp<").unwrap() < page.find(">Pan<").unwrap(), "{page}");
+    assert!(page.contains(r#"aria-sort="descending">Box</th>"#), "{page}");
+    for v in ["boxes", "tree"] {
+        let res = demo.get(&format!("/a/pack/v/{v}"), Some(&admin)).await;
+        assert_eq!(res.status, StatusCode::OK, "{v}");
+        assert!(res.body.contains("Kitchen"), "{v}");
+    }
+}

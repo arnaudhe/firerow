@@ -69,6 +69,76 @@ pub(super) fn value(cfg: &Ctx, table: &str, row: &Row, i: usize, rels: &RelLabel
     }
 }
 
+/// What a view shows of a row besides its label (`fields`, `group`): a
+/// field, or the owner link (stored apart, in `parent_id`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Shown {
+    Field(usize),
+    Owner,
+}
+
+impl Shown {
+    pub(super) fn of(t: &crate::config::Table, name: &str) -> Option<Shown> {
+        if t.owner.as_deref() == Some(name) {
+            return Some(Shown::Owner);
+        }
+        t.fields.get_index_of(name).map(Shown::Field)
+    }
+
+    /// The known names of `names`, in their order.
+    pub(super) fn list<'a>(t: &crate::config::Table, names: impl IntoIterator<Item = &'a String>) -> Vec<Shown> {
+        names.into_iter().filter_map(|n| Shown::of(t, n)).collect()
+    }
+
+    /// Its name for people: the field's label, or the owner link's.
+    pub(super) fn label(self, cfg: &Ctx, table: &str) -> String {
+        match self {
+            Shown::Field(i) => {
+                let (name, f) = cfg.tables[table].fields.get_index(i).unwrap();
+                f.label_or(name).to_string()
+            }
+            Shown::Owner => cfg.parent_label(table).to_string(),
+        }
+    }
+}
+
+/// The value of `s` in `row` (see [`value`]); None when it is empty.
+pub(super) fn shown_value(cfg: &Ctx, table: &str, row: &Row, s: Shown, rels: &RelLabels, link: bool) -> Option<Markup> {
+    match s {
+        Shown::Field(i) => {
+            (row.values[i] != rusqlite::types::Value::Null).then(|| value(cfg, table, row, i, rels, link))
+        }
+        Shown::Owner => {
+            let id = row.parent_id?;
+            let (target, labels) = rels.get(&db::OWNER)?;
+            let label = labels.get(&id).cloned().unwrap_or_else(|| format!("#{id}"));
+            Some(if link {
+                html! { a href={ (cfg.base) "/t/" (target) "/" (id) } { (label) } }
+            } else {
+                html! { (label) }
+            })
+        }
+    }
+}
+
+/// The `label value` pairs shown under an item (enums without their label:
+/// the badge says it). Empty values are left out.
+pub(super) fn item_meta(cfg: &Ctx, table: &str, row: &Row, shown: &[Shown], rels: &RelLabels) -> Markup {
+    let t = &cfg.tables[table];
+    html! {
+        @for s in shown {
+            @if let Some(v) = shown_value(cfg, table, row, *s, rels, false) {
+                span.meta {
+                    @if !matches!(s, Shown::Field(i) if t.fields[*i].kind == FieldType::Enum) {
+                        span.k { (s.label(cfg, table)) }
+                    }
+                    (v)
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn cell(cfg: &Ctx, table: &str, row: &Row, i: usize, rels: &RelLabels) -> Markup {
     value(cfg, table, row, i, rels, true)
 }
@@ -210,7 +280,7 @@ pub(super) fn table_card(
                             @for c in &cols {
                                 @match c {
                                     Col::Label => th data-col aria-sort=[sorted(skip.first().copied().unwrap_or(""))] { (label_head) },
-                                    Col::Parent => th data-col { (cfg.parent_label(table)) },
+                                    Col::Parent => th data-col aria-sort=[t.owner.as_deref().and_then(sorted)] { (cfg.parent_label(table)) },
                                     Col::Field(i) => {
                                         @let (name, def) = t.fields.get_index(*i).unwrap();
                                         th.num[is_num(*i)] data-col aria-sort=[sorted(name)] {
@@ -298,7 +368,7 @@ pub(super) fn item_column(cfg: &Ctx, conn: &Connection, c: ItemColumn) -> Result
     let table = c.table;
     let t = &cfg.tables[table];
     let rels = db::relation_labels(conn, cfg, table)?;
-    let shown = &c.shown;
+    let shown = Shown::list(t, c.shown.iter().copied());
     Ok(html! {
         div.col {
             div.col-head {
@@ -334,19 +404,8 @@ pub(super) fn item_column(cfg: &Ctx, conn: &Connection, c: ItemColumn) -> Result
                             @if let Some(n) = c.counts.get(&r.id) { span.pill { (n) } }
                             @if c.chevron { span.chev { "›" } }
                         }
-                        div.item-meta {
-                                // The configured fields, in their order.
-                                @for (fi, name, f) in shown.iter().filter_map(|n| t.fields.get_full(n.as_str())) {
-                                    @if r.values[fi] != rusqlite::types::Value::Null {
-                                        span.meta {
-                                            @if f.kind != FieldType::Enum {
-                                                span.k { (f.label_or(name)) }
-                                            }
-                                            (value(cfg, table, r, fi, &rels, false))
-                                        }
-                                    }
-                                }
-                        }
+                        // The configured fields, in their order.
+                        div.item-meta { (item_meta(cfg, table, r, &shown, &rels)) }
                     }
                 }
             }
