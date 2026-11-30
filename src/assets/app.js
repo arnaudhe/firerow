@@ -43,8 +43,15 @@ function initSearch(root) {
 function initBoards(root) {
   root.querySelectorAll('.board[data-set]').forEach(board => {
     let dragged = null;
+    // Card counts and totals of every column, after a move.
     const counts = () => board.querySelectorAll('.board-col').forEach(col => {
-      col.querySelector('.board-head .pill').textContent = col.querySelectorAll('li.board-card').length;
+      const cards = [...col.querySelectorAll('li.board-card')];
+      col.querySelector('.board-head .pill').textContent = cards.length;
+      col.querySelectorAll('.board-totals [data-k]').forEach(t => {
+        const cells = cards.map(li => li.querySelector(`.tv[data-k="${t.dataset.k}"]`)).filter(Boolean)
+          .map(e => ({ raw: e.dataset.raw, html: e.innerHTML }));
+        computeTotal(t.querySelector('.total'), cells);
+      });
     });
     board.addEventListener('dragstart', e => {
       const card = e.target.closest && e.target.closest('li.board-card[draggable=true]');
@@ -148,42 +155,51 @@ root.querySelectorAll('.tcard').forEach(card => {
 });
 }
 
-// The totals row of a list, over the rows left by its filter (computed like
-// the server does: see render::total_line).
+// The totals row of a list, over the rows left by its filter.
 function totals(card, rows) {
   const foot = card.querySelector('tfoot tr');
   if (!foot) return;
+  [...foot.children].forEach((td, idx) => td.querySelectorAll('.total').forEach(el => {
+    const cells = rows.map(tr => tr.children[idx]).filter(Boolean)
+      .map(c => ({ raw: (c.dataset.sort ?? c.textContent).trim(), html: c.innerHTML }));
+    computeTotal(el, cells);
+  }));
+}
+
+// One total (`.total[data-total]`) over cells `{ raw, html }`, as the server
+// computes it (see render::total_line): empty cells skipped; sums and means
+// with the field's decimals and display; min and max show the winning cell.
+function computeTotal(el, cells) {
+  cells = cells.filter(c => c.raw !== undefined && c.raw !== '');
   const plain = (x, places) => {
     let s = x.toFixed(places);
     if (s.includes('.')) s = s.replace(/0+$/, '').replace(/\.$/, '');
     return s === '-0' ? '0' : s;
   };
-  [...foot.children].forEach((td, idx) => td.querySelectorAll('.total').forEach(el => {
-    const raw = c => (c.dataset.sort ?? c.textContent).trim();
-    const cells = rows.map(tr => tr.children[idx]).filter(c => c && raw(c) !== '');
-    const kind = el.dataset.total;
+  const kind = el.dataset.total, v = el.querySelector('.v');
+  if (kind === 'count') {
+    v.textContent = String(cells.length);
+  } else if (kind === 'distinct') {
+    v.textContent = String(new Set(cells.map(c => c.raw)).size);
+  } else if (kind === 'sum' || kind === 'mean') {
+    const nums = cells.map(c => Number(c.raw)).filter(n => !isNaN(n));
+    const sum = nums.reduce((a, b) => a + b, 0);
     let out = '';
-    if (kind === 'count') {
-      out = String(cells.length);
-    } else if (kind === 'sum' || kind === 'mean') {
-      const nums = cells.map(c => Number(raw(c))).filter(n => !isNaN(n));
-      const sum = nums.reduce((a, b) => a + b, 0);
-      if (kind === 'sum' || nums.length) {
-        let s = plain(kind === 'sum' ? sum : sum / nums.length, Number(el.dataset.places));
-        if (el.dataset.decimals) s = Number(s).toFixed(Number(el.dataset.decimals));
-        out = (el.dataset.tpl ?? '\uE000').split('\uE000').join(s);
-      }
-    } else {
-      // min / max: numbers as numbers, dates as text; shows the cell's text.
-      const cmp = (a, b) => {
-        const x = raw(a), y = raw(b), nx = Number(x), ny = Number(y);
-        return !isNaN(nx) && !isNaN(ny) ? nx - ny : x.localeCompare(y);
-      };
-      const best = cells.reduce((a, b) => (a === null || (kind === 'min' ? cmp(b, a) < 0 : cmp(b, a) > 0) ? b : a), null);
-      out = best ? best.textContent.trim() : '';
+    if (kind === 'sum' || nums.length) {
+      let s = plain(kind === 'sum' ? sum : sum / nums.length, Number(el.dataset.places));
+      if (el.dataset.decimals) s = Number(s).toFixed(Number(el.dataset.decimals));
+      out = (el.dataset.tpl ?? '\uE000').split('\uE000').join(s);
     }
-    el.querySelector('.v').textContent = out;
-  }));
+    v.textContent = out;
+  } else {
+    // min / max: numbers as numbers, dates as text.
+    const cmp = (a, b) => {
+      const nx = Number(a.raw), ny = Number(b.raw);
+      return !isNaN(nx) && !isNaN(ny) ? nx - ny : a.raw.localeCompare(b.raw);
+    };
+    const best = cells.reduce((a, b) => (a === null || (kind === 'min' ? cmp(b, a) < 0 : cmp(b, a) > 0) ? b : a), null);
+    v.innerHTML = best ? best.html : ''; // markup rendered (and escaped) by the server
+  }
 }
 
 initColumns(document);

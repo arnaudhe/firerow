@@ -194,8 +194,8 @@ pub(super) async fn view_page(
             columns_view(cfg, &conn, &name, &steps, fields, q.sel.as_deref())?
         }
         ViewKind::Split { table, fields, rows } => split_view(cfg, &conn, &name, table, fields, rows, &q)?,
-        ViewKind::Board { table, column, fields, rows } => {
-            board_view(cfg, &conn, &Board { table, column, fields, rows }, &here)?
+        ViewKind::Board { table, column, fields, totals, rows } => {
+            board_view(cfg, &conn, &Board { table, column, fields, totals, rows }, &here)?
         }
         ViewKind::Tree { path, fields, max_depth } => {
             let steps = cfg.resolve_path(path)?;
@@ -693,6 +693,7 @@ pub(super) struct Board<'a> {
     table: &'a str,
     column: &'a str,
     fields: &'a [String],
+    totals: &'a IndexMap<String, Totals>,
     rows: &'a RowOptions,
 }
 
@@ -718,6 +719,20 @@ pub(super) fn board_view(cfg: &Ctx, conn: &Connection, b: &Board, here: &str) ->
     }
     let shown = Shown::list(t, b.fields);
     let set_url = format!("{}/set/{table}/{{id}}", cfg.base);
+    // Totals: their column, and each card's values (in hidden `.tv`
+    // elements) for the page's script to compute them again after a move.
+    let totals: Vec<(Col, Option<&crate::config::Field>, &Totals)> = b
+        .totals
+        .iter()
+        .map(|(name, list)| match t.fields.get_index_of(name) {
+            Some(i) => (Col::Field(i), Some(&t.fields[i]), list),
+            None => (Col::Parent, None, list),
+        })
+        .collect();
+    let cells: HashMap<i64, Vec<Option<Cell>>> = rows
+        .iter()
+        .map(|r| (r.id, totals.iter().map(|(c, _, _)| total_cell(cfg, table, *c, r, &rels)).collect()))
+        .collect();
     Ok(html! {
         div.board data-set=(set_url) data-field=(b.column) {
             @for (value, label, color) in &columns {
@@ -726,10 +741,23 @@ pub(super) fn board_view(cfg: &Ctx, conn: &Connection, b: &Board, here: &str) ->
                     div.board-head {
                         @if value.is_some() { (badge(label, color)) } @else { span.muted { (label) } }
                         span.pill { (cards.len()) }
+                        @if !totals.is_empty() {
+                            div.board-totals {
+                                @for (k, (_, field, list)) in totals.iter().enumerate() {
+                                    @let col: Vec<Cell> = cards.iter().filter_map(|r| cells[&r.id][k].clone()).collect();
+                                    @for total in list.list() {
+                                        div data-k=(k) { (total_line(*total, &col, *field)) }
+                                    }
+                                }
+                            }
+                        }
                     }
                     ul.board-cards {
                         @for r in &cards {
                             li.board-card data-id=(r.id) draggable=[cfg.write.then_some("true")] {
+                                @for (k, cell) in cells[&r.id].iter().enumerate() {
+                                    @if let Some(c) = cell { span.tv hidden data-k=(k) data-raw=(c.raw) { (c.shown) } }
+                                }
                                 a.board-link href={ (cfg.base) "/t/" (table) "/" (r.id) } draggable="false" { (r.display()) }
                                 @if !shown.is_empty() {
                                     div.item-meta { (item_meta(cfg, table, r, &shown, &rels)) }

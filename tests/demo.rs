@@ -675,8 +675,13 @@ apps:
         type: list
         table: expense
         columns: [display, amount, paid, kind]
-        totals: { display: count, amount: [sum, mean, max], paid: [min, max] }
+        totals: { display: count, amount: [sum, mean, max], paid: [min, max], kind: distinct }
         group: kind
+      board:
+        type: board
+        table: expense
+        column: kind
+        totals: { amount: [sum, max], paid: distinct }
 "#,
         "money:\n  expense:\n    - { label: Lunch, amount: 12.5, paid: 2026-03-02, kind: food }\n    - { label: Train, amount: 80, paid: 2026-02-10, kind: travel }\n    - { label: Dinner, amount: 30, kind: food }\n",
     );
@@ -690,6 +695,7 @@ apps:
         v[..v.find("</span></div>").unwrap()].to_string()
     };
     assert_eq!(total("count"), "3");
+    assert_eq!(total("distinct"), "2");
     assert_eq!(total("sum"), "122.50 €");
     assert_eq!(total("mean"), "40.83 €");
     // What the page's script needs to compute them again after filtering.
@@ -708,4 +714,19 @@ apps:
     assert!(foot.contains(r#"<span class="k">Total</span> <span class="v">42.50 €</span>"#), "{foot}");
     // No totals: no row.
     assert!(!demo.get("/a/money/t/expense", Some(&admin)).await.body.contains("<tfoot>"));
+
+    // A board: the totals of each column in its head, each card's values
+    // (hidden) for the page's script.
+    let page = demo.get("/a/money/v/board", Some(&admin)).await.body;
+    let col = |value: &str| {
+        let start = page.find(&format!(r#"data-value="{value}""#)).unwrap();
+        let end = page[start..].find("</ul>").unwrap();
+        page[start..start + end].to_string()
+    };
+    let food = col("food");
+    assert!(food.contains(r#"<span class="k">Total</span> <span class="v">42.50 €</span>"#), "{food}");
+    assert!(food.contains(r#"<span class="k">Max</span> <span class="v">30.00 €</span>"#), "{food}");
+    assert!(food.contains(r#"<span class="k">Distinct</span> <span class="v">1</span>"#), "{food}");
+    assert!(food.contains(r#"<span class="tv" hidden data-k="0" data-raw="12.5">12.50 €</span>"#), "{food}");
+    assert!(col("travel").contains(r#"<span class="v">80.00 €</span>"#));
 }
