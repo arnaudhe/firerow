@@ -37,7 +37,7 @@ apps:
           assignee: { to: member, reverse: assigned, default: "{me}" }
         fields:
           title: string
-          due: { type: date, default: "{today+14}" }
+          due: { type: date, default: { add: [today, 14] } }
           status: { type: enum, values: [todo, doing, done], default: todo }
           late: { when: { due: { lt: "{today}" }, status: { not: done } } }
           health:
@@ -45,7 +45,7 @@ apps:
             values: [{ value: late, color: red }, { value: soon, color: orange }, { value: ok, color: green }]
             cases:
               - { when: { late: true }, then: late }
-              - { when: { due: { le: "{today+soon_days}" } }, then: soon }
+              - { when: { due: { le: { add: [today, soon_days] } } }, then: soon }
             else: ok
       member:
         fields:
@@ -130,7 +130,7 @@ then: 0                           # the number 0
 then: "{points}"                  # the field points (a number)
 value: "{first} {last}"           # a text: two fields and a space
 value: "{site.city}"              # a field of the linked site (keeps its type)
-default: "{today+14}"             # today plus 14 days
+default: { add: [today, 14] }     # a calculation: today plus 14 days
 ```
 
 - A text that is exactly one `{…}` is that value, **with its type**: `"{points}"`
@@ -138,8 +138,10 @@ default: "{today+14}"             # today plus 14 days
 - A text with other characters is a **text**: the parts are converted (a link
   shows its label, a `bool` field `yes` / `no`), and empty parts are left
   empty.
-- `{name+number}`, `{name-number}`, `{name+name}`, `{name-name}` shift a date
-  by days (or add numbers): `{today+7}`, `{due-2}`, `{today+horizon}`.
+- `{…}` reads a name, nothing else: a shifted date or any other operation is a
+  [calculation](#calculations), which is allowed wherever a value goes
+  (`then`, `else`, `value`, `default`, a variable, the right of a test):
+  `default: { add: [today, 14] }`, `{ due: { lt: { add: [today, 7] } } }`.
 - `{{` and `}}` are literal braces: `"{{draft}}"` is the text `{draft}`.
 - **Quote** a value that starts with `{`: without quotes, YAML reads
   `{today}` as a mapping. firerow then refuses it with
@@ -206,7 +208,8 @@ A condition is a mapping of **names** to **tests**. All the keys must hold.
 { status: { not: [done, cancelled] } }    # none of
 { assignee: { not: null } }               # not empty
 { due: { lt: "{today}" } }                # lt, le, gt, ge
-{ due: { ge: "{today}", le: "{today+7}" } }   # several tests on a name: all hold
+{ due: { ge: "{today}", le: { add: [today, 7] } } }   # several tests on a name: all hold
+{ due: { lt: { sub: [deadline, 2] } } }   # compared with a calculation
 { assignee: "{me}" }                      # compared with a value read
 { assignee.team: "{me.team}" }            # a name through a link
 { late: true }                            # a bool field
@@ -217,11 +220,11 @@ A condition is a mapping of **names** to **tests**. All the keys must hold.
 
 | test | meaning |
 |---|---|
-| a value | equal |
+| a value, or a calculation (`{ add: [start, 7] }`) | equal |
 | `[values]` | one of (`null` in the list: or empty) |
 | `null` | empty (nothing, or an empty text) |
 | `{ not: … }` | the opposite of the test, empty values included (unless the test is `null`) |
-| `{ lt: v }` `{ le: v }` `{ gt: v }` `{ ge: v }` | ordered comparison, for numbers, dates, datetimes and texts |
+| `{ lt: v }` `{ le: v }` `{ gt: v }` `{ ge: v }` | ordered comparison, for numbers, dates, datetimes and texts (`v`: a value or a calculation) |
 
 `or` takes a list of conditions, `not` a condition; they are reserved keys.
 Several tests on one name, or several names, must all hold.
@@ -303,7 +306,6 @@ Rounds a number. The number of decimals must be a whole literal number.
 - date − date: a **number** of days, whole for dates, with decimals for
   datetimes (`0.5` is twelve hours).
 
-In a value, `"{today+7}"` and `"{due-2}"` are shortcuts for the same.
 
 #### `year` `month` `day`
 
@@ -367,7 +369,7 @@ health:
   values: [late, soon, ok]
   cases:
     - { when: { late: true }, then: late }
-    - { when: { due: { le: "{today+7}" } }, then: soon }
+    - { when: { due: { le: { add: [today, 7] } } }, then: soon }
   else: ok
 ```
 
@@ -505,6 +507,7 @@ Some messages and what they mean:
 | `'add' and 'sub' in the same calculation: nest one in the other` | two keywords in one node |
 | `'if' needs 'else'`, `'where' does not go with 'div'` | a missing or misplaced companion key |
 | `write "{today}" with quotes` | `{…}` without quotes, read by YAML as a mapping |
+| `{…} reads a name; write a calculation, e.g. { add: [today, 7] }` | an operation inside `{…}` |
 | `'key' is a literal text here; to read 'key', write "{key}"` | a bare word that is a name, where a value goes |
 | `unknown name 'x' in table 't'` | a name that is nothing |
 | `'title' is not a link of 'issue'` | a path through something that is not a link |

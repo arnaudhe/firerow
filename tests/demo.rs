@@ -411,7 +411,7 @@ apps:
           owner: { to: member, reverse: tasks, default: "{me}" }
         fields:
           title: string
-          due: { type: date, default: "{today+7}" }
+          due: { type: date, default: { add: [today, 7] } }
           state: { type: enum, values: [todo, done], default: todo }
           late: { when: { due: { lt: "{today}" } } }
     views:

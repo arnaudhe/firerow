@@ -196,7 +196,7 @@ not exist yet), computed when the form opens or the row is created:
 
 ```yaml
 status:   { type: enum, values: [todo, doing, done], default: todo }
-due:      { type: date, default: "{today+14}" }    # in two weeks
+due:      { type: date, default: { add: [today, 14] } }   # in two weeks
 created:  { type: datetime, default: "{now}" }
 ```
 
@@ -305,8 +305,10 @@ apps:
 
 Built in: `today`, `now` (the server's local date and time, at each request),
 `user` (the account name), `me` (the row of the logged-in user: `me:` on the
-app; `{me.team}` reads its fields). `{today+7}`, `{today-30}` or
-`{today+horizon}` shift a date. A variable reads no field (there is no row);
+app; `{me.team}` reads its fields). A date is shifted with a calculation:
+`{ add: [today, 7] }`, `{ sub: [today, 30] }`, `{ add: [today, horizon] }`
+(in a test too: `{ due: { le: { add: [today, 7] } } }`). A variable reads no
+field (there is no row);
 a field or link cannot have a variable's name.
 
 ### Views
