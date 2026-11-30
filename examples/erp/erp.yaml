@@ -1,0 +1,224 @@
+# A small ERP: electronic components, PCBs and their bill of materials (BOM),
+# spare parts, assemblies (BOM of boards and parts), manufacturing forecasts,
+# and the state of the stock against the forecasts.
+#
+#   firerow examples/erp/erp.yaml   → http://127.0.0.1:8080
+#   (admin / admin can write; user / user can only read)
+#
+# Naming: items have plain names (component, part, pcb, assembly); link tables
+# (many-to-many) start with `bom_`, then the owner, then the item: bom_pcb
+# (PCB → components), bom_asm_pcb (assembly → PCBs), bom_asm_part (assembly →
+# parts). Each BOM line is owned by what it builds (`owner: true`) and links
+# to the item. Seen from the item, the reverse link (`used_in…`) leads to its
+# lines: that is what aggregates go through.
+#
+# Costs roll up (components → PCB → assembly → forecast) and needs roll down
+# (forecasts → assemblies → PCBs → components and parts), all computed live.
+title: ERP
+database: erp.db
+seed: erp.seed.yaml
+
+# Passwords are salted Argon2id hashes made with `firerow hash-password`.
+users:
+  admin:
+    password: "$argon2id$v=19$m=19456,t=2,p=1$ZG8eAFbU2LcdWqWU8lQZ1w$MI+gkNvhpDMsH2AQ+dHF5oi/Mq2XY65WAVN7Vzl4K/A"
+  user:
+    password: "$argon2id$v=19$m=19456,t=2,p=1$ZjCYpi1MU0ei0eUTOSsq7w$13AXfxeidhMARpH4ICNPkwSr32gD321eU0AgnfOBvaw"
+
+apps:
+  erp:
+    title: Production
+    description: Bills of materials, costs, manufacturing forecasts and stock.
+    color: teal
+    users: { admin: write, user: read }
+    tables:
+      # --- Items -------------------------------------------------------------
+      component:
+        label: Components
+        display: "{ref} · {name}"
+        fields:
+          ref: { type: string, required: true, label: Reference }
+          name: { type: string, required: true }
+          category:
+            type: enum
+            values: [resistor, capacitor, integrated circuit, connector, led, crystal, other]
+          price: { type: number, label: Unit price }
+          stock: { type: number, default: 0 }
+          stock_min: { type: number, label: Minimum stock }
+          # What the forecasts need: Σ (quantity per board × boards needed).
+          need: { sum: used_in_pcb.need, label: Forecast need }
+          available: { sub: [stock, need] }
+          status:
+            type: enum
+            values: [{ value: short, label: Short, color: red }, { value: low, label: Low, color: orange }, { value: ok, label: OK, color: green }]
+            cases:
+              - { when: { available: { lt: 0 } }, then: short }
+              - { when: { available: { lt: "{stock_min}" } }, then: low }
+            else: ok
+          alert: { when: { status: { not: ok } } }
+
+      part:
+        label: Spare parts
+        display: "{ref} · {name}"
+        fields:
+          ref: { type: string, required: true, label: Reference }
+          name: { type: string, required: true }
+          category:
+            type: enum
+            values: [enclosure, hardware, cable, mechanical, packaging]
+          price: { type: number, label: Unit price }
+          stock: { type: number, default: 0 }
+          stock_min: { type: number, label: Minimum stock }
+          need: { sum: used_in_asm.need, label: Forecast need }
+          available: { sub: [stock, need] }
+          status:
+            type: enum
+            values: [{ value: short, label: Short, color: red }, { value: low, label: Low, color: orange }, { value: ok, label: OK, color: green }]
+            cases:
+              - { when: { available: { lt: 0 } }, then: short }
+              - { when: { available: { lt: "{stock_min}" } }, then: low }
+            else: ok
+          alert: { when: { status: { not: ok } } }
+
+      pcb:
+        label: Boards (PCB)
+        display: "{ref} · {name}"
+        fields:
+          ref: { type: string, required: true, label: Reference }
+          name: { type: string, required: true }
+          revision: string
+          bare_price: { type: number, label: Bare PCB price }
+          bom_cost: { sum: bom.total, label: BOM cost, decimals: 2 }
+          price: { add: [bare_price, bom_cost], label: Total price, decimals: 2 }
+          lines: { count: bom, label: BOM lines }
+          need: { sum: used_in_asm.need, label: Forecast need }
+
+      assembly:
+        label: Assemblies
+        display: "{ref} · {name}"
+        fields:
+          ref: { type: string, required: true, label: Reference }
+          name: { type: string, required: true }
+          labor: { type: number, default: 0 }
+          boards_cost: { sum: boards.total, label: Boards cost, decimals: 2 }
+          parts_cost: { sum: parts.total, label: Parts cost, decimals: 2 }
+          price: { add: [boards_cost, parts_cost, labor], label: Cost price, decimals: 2 }
+          need: { sum: forecasts.quantity, where: { status: { not: done } }, label: To build }
+
+      # --- Bills of materials (link tables) -------------------------------------
+      bom_pcb:
+        label: Board BOM lines
+        display: "{component} × {qty}"
+        links:
+          pcb:       { to: pcb, owner: true, reverse: bom, label: Board, reverse_label: BOM }
+          component: { to: component, required: true, reverse: used_in_pcb, reverse_label: Used on boards }
+        fields:
+          qty: { type: number, required: true, label: Quantity, default: 1 }
+          designators: string
+          unit_price: { value: "{component.price}" }
+          total: { mul: [qty, component.price], decimals: 2 }
+          need: { mul: [qty, pcb.need] }
+
+      bom_asm_pcb:
+        label: Assembly boards
+        display: "{pcb} × {qty}"
+        links:
+          assembly: { to: assembly, owner: true, reverse: boards, reverse_label: Boards }
+          pcb:      { to: pcb, required: true, reverse: used_in_asm, label: Board, reverse_label: Used in assemblies }
+        fields:
+          qty: { type: number, required: true, label: Quantity, default: 1 }
+          unit_price: { value: "{pcb.price}" }
+          total: { mul: [qty, pcb.price], decimals: 2 }
+          need: { mul: [qty, assembly.need] }
+
+      bom_asm_part:
+        label: Assembly parts
+        display: "{part} × {qty}"
+        links:
+          assembly: { to: assembly, owner: true, reverse: parts, reverse_label: Parts }
+          part:     { to: part, required: true, reverse: used_in_asm, reverse_label: Used in assemblies }
+        fields:
+          qty: { type: number, required: true, label: Quantity, default: 1 }
+          unit_price: { value: "{part.price}" }
+          total: { mul: [qty, part.price], decimals: 2 }
+          need: { mul: [qty, assembly.need] }
+
+      # --- Forecasts ----------------------------------------------------------
+      forecast:
+        label: Forecasts
+        display: "{assembly.ref} × {quantity} · {date}"
+        links:
+          assembly: { to: assembly, owner: true, reverse: forecasts, reverse_label: Forecasts }
+        fields:
+          quantity: { type: number, required: true }
+          date: { type: date, required: true, label: Build date, default: { add: [today, 30] } }
+          status:
+            type: enum
+            required: true
+            default: planned
+            values:
+              - { value: planned,     label: Planned,     color: gray }
+              - { value: confirmed,   label: Confirmed,   color: blue }
+              - { value: in_progress, label: In progress, color: orange }
+              - { value: done,        label: Done,        color: green }
+          cost: { mul: [quantity, assembly.price], decimals: 2 }
+
+    views:
+      boards:
+        title: Board BOMs
+        description: Each board, its bill of materials and its price (bare PCB + components).
+        type: split
+        table: pcb
+        fields: [price, lines]
+        sort: ref
+
+      assemblies:
+        title: Assembly BOMs
+        description: Each assembly, its boards, its parts, its cost price and its forecasts.
+        type: split
+        table: assembly
+        fields: [price, need]
+        sort: ref
+
+      forecasts:
+        title: Forecasts
+        description: Planned builds, by status.
+        type: board
+        table: forecast
+        column: status
+        fields: [quantity, date, cost]
+        sort: date
+
+      component_stock:
+        title: Component stock
+        description: Stock, the need of the open forecasts, and alerts.
+        type: list
+        table: component
+        columns: [display, category, stock, stock_min, need, available, status]
+        sort: ref
+        group: status
+
+      part_stock:
+        title: Part stock
+        type: list
+        table: part
+        columns: [display, category, stock, stock_min, need, available, status]
+        sort: ref
+        group: status
+
+      component_alerts:
+        title: ⚠ Components
+        description: Components short or below their minimum stock.
+        type: list
+        table: component
+        columns: [display, stock, stock_min, need, available, status]
+        filter: { alert: true }
+        sort: available
+
+      part_alerts:
+        title: ⚠ Parts
+        type: list
+        table: part
+        columns: [display, stock, stock_min, need, available, status]
+        filter: { alert: true }
+        sort: available

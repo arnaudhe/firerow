@@ -1,0 +1,23 @@
+# Initial data, loaded at startup into every app whose tables are all empty.
+# `_id` names a row; links refer to rows by name.
+# A name must be defined before it is used.
+
+family:
+  person:
+    # Generation 1
+    - { _id: jean,    name: Jean Dupont,     birth: 1932-04-11 }
+    - { _id: marthe,  name: Marthe Lambert,  birth: 1935-09-02 }
+    # Generation 2
+    - { _id: pierre,  parent: jean,    name: Pierre Dupont,   birth: 1958-01-23 }
+    - { _id: anne,    parent: jean,    name: Anne Dupont,     birth: 1961-07-30 }
+    - { _id: michel,  parent: marthe,  name: Michel Lambert,  birth: 1960-03-15 }
+    # Generation 3
+    - { _id: julien,  parent: pierre,  name: Julien Dupont,   birth: 1985-11-05 }
+    - { _id: camille, parent: pierre,  name: Camille Dupont,  birth: 1988-02-19 }
+    - { _id: lea,     parent: anne,    name: Léa Garnier,     birth: 1990-06-08 }
+    - { _id: nicolas, parent: michel,  name: Nicolas Lambert, birth: 1987-10-12 }
+    # Generation 4
+    - { parent: julien,  name: Emma Dupont,    birth: 2014-05-03 }
+    - { parent: julien,  name: Louis Dupont,   birth: 2017-08-21 }
+    - { parent: camille, name: Jade Roux,      birth: 2019-12-01 }
+    - { parent: lea,     name: Gabriel Garnier, birth: 2021-03-27 }

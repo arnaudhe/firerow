@@ -1,0 +1,75 @@
+# Family: a family tree over four generations, in one recursive table (a
+# person's owner link leads to their parent). Shows trees, Miller columns,
+# chained lookups up the tree, counts of children and dates.
+#
+#   firerow examples/family/family.yaml   → http://127.0.0.1:8080 (admin / admin)
+title: Family
+database: family.db
+seed: family.seed.yaml
+server:
+  host: 127.0.0.1
+  port: 8080
+
+# Accounts. Passwords are salted Argon2id hashes made with `firerow hash-password`.
+# Demo accounts: admin / admin and user / user.
+users:
+  admin:
+    password: "$argon2id$v=19$m=19456,t=2,p=1$ZG8eAFbU2LcdWqWU8lQZ1w$MI+gkNvhpDMsH2AQ+dHF5oi/Mq2XY65WAVN7Vzl4K/A"
+  user:
+    password: "$argon2id$v=19$m=19456,t=2,p=1$ZjCYpi1MU0ei0eUTOSsq7w$13AXfxeidhMARpH4ICNPkwSr32gD321eU0AgnfOBvaw"
+
+  bot:                      # API only (no password): Authorization: Bearer <token>
+    tokens:                 # digests from `firerow new-token`; demo token:
+      - "sha256:d9b173127ae3412b652c0d6920815b58b59af1de6ba21fac95003c9d47584bdc"   # frw_6abbcf1b20a9c9ddbf55a0b1ade3f6c507d67dff21d3d5f33dc5f50308997355
+
+apps:
+  family:
+    title: Family
+    theme: classy               # this app's look
+    description: A family tree over four generations.
+    color: green
+    users: { admin: write, bot: read }   # `user` has no access to this app
+    tables:
+      person:
+        label: People
+        links:                    # recursive: a person belongs to a person (a tree)
+          parent: { to: person, owner: true, reverse: children, label: Parent, reverse_label: Children }
+        display: "{name}"
+        fields:
+          name: { type: string, required: true }
+          birth: { type: date, label: Birth date }
+          kids: { count: children, label: Children }
+          parent_name: { value: "{parent.name}", label: Parent name }
+          grandparent: { value: "{parent.parent_name}", label: Grandparent }   # chained (at most 5 levels)
+          age:                      # days since birth / 365.25, rounded
+            label: Age
+            round: [{ div: [{ sub: [today, birth] }, 365.25] }, 0]
+
+    views:
+      family:
+        title: Family tree
+        description: Everyone, from the oldest generation down.
+        type: tree
+        path: [person]            # recursive table: the tree goes as deep as the data
+        fields: { person: [birth] }
+        max_depth: 20
+
+      people:
+        title: People
+        type: split
+        table: person
+        fields: [birth, kids]
+        sort: birth
+
+      youngest:
+        title: Without children
+        type: list
+        table: person
+        filter: { kids: 0 }       # a computed field (the number of children)
+        sort: birth
+
+      genealogy:
+        title: Genealogy (columns)
+        type: columns
+        path: [person]
+        fields: { person: [birth] }
