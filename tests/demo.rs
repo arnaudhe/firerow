@@ -730,3 +730,20 @@ apps:
     assert!(food.contains(r#"<span class="tv" hidden data-k="0" data-raw="12.5">12.50 €</span>"#), "{food}");
     assert!(col("travel").contains(r#"<span class="v">80.00 €</span>"#));
 }
+
+/// Behind an HTTPS proxy, the session cookie is `Secure`.
+#[tokio::test]
+async fn session_cookies_are_secure_behind_https() {
+    let demo = Demo::new();
+    let login = |proto: Option<&'static str>| {
+        let mut req = Request::post("/login").header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        if let Some(p) = proto {
+            req = req.header("x-forwarded-proto", p);
+        }
+        req.body(Body::from("username=admin&password=admin")).unwrap()
+    };
+    let cookie = demo.send(login(None)).await.cookie.unwrap();
+    assert!(!cookie.contains("Secure"), "{cookie}");
+    let cookie = demo.send(login(Some("https"))).await.cookie.unwrap();
+    assert!(cookie.ends_with("; Secure"), "{cookie}");
+}

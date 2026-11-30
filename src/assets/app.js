@@ -3,7 +3,9 @@ root.querySelectorAll('.col').forEach(col => {
   const filter = col.querySelector('input.filter');
   if (filter) filter.addEventListener('input', () => {
     const q = filter.value.trim().toLowerCase();
-    col.querySelectorAll('li.item').forEach(li => { li.hidden = q !== '' && !li.textContent.toLowerCase().includes(q); });
+    const items = [...col.querySelectorAll('li.item')];
+    items.forEach(li => { li.hidden = q !== '' && !li.textContent.toLowerCase().includes(q); });
+    filteredCount(col.querySelector('.col-head .pill'), q, items);
   });
 });
 }
@@ -150,9 +152,18 @@ root.querySelectorAll('.tcard').forEach(card => {
   if (filter) filter.addEventListener('input', () => {
     const q = filter.value.trim().toLowerCase();
     rows().forEach(tr => { tr.hidden = q !== '' && !tr.textContent.toLowerCase().includes(q); });
+    filteredCount(card.querySelector('.tcard-title .pill'), q, rows());
     totals(card, rows().filter(tr => !tr.hidden));
   });
 });
+}
+
+// A count pill while a filter is typed: "shown / all", back to "all" after.
+function filteredCount(pill, q, items) {
+  if (!pill) return;
+  pill.dataset.all ??= pill.textContent;
+  const shown = items.filter(i => !i.hidden).length;
+  pill.textContent = q === '' ? pill.dataset.all : `${shown} / ${pill.dataset.all}`;
 }
 
 // The totals row of a list, over the rows left by its filter.
