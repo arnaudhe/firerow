@@ -184,13 +184,13 @@ fn value(v: &Yaml, calc: bool) -> Result<Expr> {
         Yaml::Sequence(items) => {
             Expr::List(items.iter().map(|i| value(i, false)).collect::<Result<_>>().context("in a list of values")?)
         }
-        Yaml::Mapping(m) if calc => parse_calc(m)?,
         Yaml::Mapping(m) => match (m.len(), m.iter().next()) {
             // `{today}` without quotes is a YAML mapping.
-            (1, Some((k, Yaml::Null))) => {
+            (1, Some((k, Yaml::Null))) if !k.as_str().is_some_and(is_calc_key) => {
                 let k = key(k)?;
                 bail!("write \"{{{k}}}\" with quotes to read '{k}' (without them, YAML reads a mapping)")
             }
+            _ if calc => parse_calc(m)?,
             _ => bail!("a value cannot be a mapping here (a calculation goes in a computed field or a variable)"),
         },
         Yaml::Tagged(_) => bail!("YAML tags are not values"),
@@ -203,8 +203,7 @@ pub fn parse_value(v: &Yaml) -> Result<Expr> {
     value(v, true)
 }
 
-/// A text: literal parts and `{name}` (or `{today+7}`, `{today-horizon}`);
-/// `{{` and `}}` are literal braces. A text that is exactly one `{…}` is that
+/// A text: literal parts and `{name}`; `{{` and `}}` are literal braces. A text that is exactly one `{…}` is that
 /// value, with its type.
 pub fn parse_text(t: &str) -> Result<Expr> {
     let mut parts: Vec<Part> = vec![];
@@ -245,23 +244,19 @@ pub fn parse_text(t: &str) -> Result<Expr> {
     })
 }
 
-/// The inside of `{…}`: a name, or a name plus or minus a number or a name.
+/// The inside of `{…}`: a name (calculations are written as such).
 fn read(inner: &str) -> Result<Expr> {
-    let op = inner.char_indices().skip(1).find(|(_, c)| *c == '+' || *c == '-');
-    let Some((i, c)) = op else {
-        check_path(inner)?;
-        return Ok(Expr::Ref(inner.to_string()));
-    };
-    let (left, right) = (inner[..i].trim(), inner[i + 1..].trim());
-    check_path(left)?;
-    let right = match right.parse::<f64>() {
-        Ok(n) if n.is_finite() => Expr::Number(n),
-        _ => {
-            check_path(right).map_err(|_| anyhow!("write {{name+number}} or {{name+name}}, e.g. {{today+7}}"))?;
-            Expr::Ref(right.to_string())
-        }
-    };
-    Ok(Expr::Call(if c == '+' { Op::Add } else { Op::Sub }, vec![Expr::Ref(left.to_string()), right]))
+    if let Some(op) = inner.chars().skip(1).find(|c| "+-*/".contains(*c)) {
+        let verb = match op {
+            '+' => "add",
+            '-' => "sub",
+            '*' => "mul",
+            _ => "div",
+        };
+        bail!("'{{{inner}}}': {{…}} reads a name; write a calculation, e.g. {{ {verb}: [today, 7] }}");
+    }
+    check_path(inner)?;
+    Ok(Expr::Ref(inner.to_string()))
 }
 
 /// A condition: a mapping of `name: test` (all must hold), with `or` (a
@@ -295,11 +290,11 @@ pub fn parse_cond(v: &Yaml) -> Result<Expr> {
 /// The test of a name in a condition.
 fn test_of(subject: Expr, test: &Yaml) -> Result<Expr> {
     let empty = |e: Expr| Expr::Call(Op::Empty, vec![e]);
-    // A value, a list of values, or null.
+    // A value (or a calculation), a list of values, or null.
     let is = |values: &Yaml| -> Result<Expr> {
         let values = match values {
             Yaml::Sequence(v) => v.iter().map(|x| value(x, false)).collect::<Result<Vec<_>>>()?,
-            v => vec![value(v, false)?],
+            v => vec![value(v, true)?],
         };
         let has_null = values.contains(&Expr::Null);
         let values: Vec<Expr> = values.into_iter().filter(|v| *v != Expr::Null).collect();
@@ -315,6 +310,10 @@ fn test_of(subject: Expr, test: &Yaml) -> Result<Expr> {
         })
     };
     let Yaml::Mapping(m) = test else { return is(test) };
+    // A calculation compared for equality: `{ due: { add: [start, 7] } }`.
+    if m.keys().all(|k| k.as_str().is_some_and(is_calc_key)) {
+        return is(test);
+    }
     let mut all = vec![];
     for (op, v) in m {
         all.push(match key(op)? {
@@ -334,7 +333,7 @@ fn test_of(subject: Expr, test: &Yaml) -> Result<Expr> {
                     "gt" => Op::Gt,
                     _ => Op::Ge,
                 };
-                Expr::Call(op, vec![subject.clone(), value(v, false)?])
+                Expr::Call(op, vec![subject.clone(), value(v, true)?])
             }
             o => bail!(
                 "unknown test '{o}': write a value, a list, null, {{ not: … }}, or {{ lt: … }} (le, gt, ge); \
@@ -1482,8 +1481,18 @@ mod tests {
             Expr::Format(vec![Part::Expr(r("first")), Part::Text(" ".into()), Part::Expr(r("last"))])
         );
         assert_eq!(parse_value(&y("'{{literal}} braces'")).unwrap(), Expr::Text("{literal} braces".into()));
-        assert_eq!(parse_value(&y("'{today+7}'")).unwrap(), Expr::Call(Op::Add, vec![r("today"), Expr::Number(7.0)]));
-        assert_eq!(parse_value(&y("'{today-horizon}'")).unwrap(), Expr::Call(Op::Sub, vec![r("today"), r("horizon")]));
+        // A date shifted: a calculation, in a value or a test.
+        assert_eq!(
+            parse_value(&y("{ add: [today, 7] }")).unwrap(),
+            Expr::Call(Op::Add, vec![r("today"), Expr::Number(7.0)])
+        );
+        assert_eq!(
+            parse_cond(&y("{ due: { le: { add: ['{today}', horizon] } } }")).unwrap(),
+            Expr::Call(Op::Le, vec![r("due"), Expr::Call(Op::Add, vec![r("today"), r("horizon")])])
+        );
+        assert!(matches!(parse_cond(&y("{ due: { add: [start, 7] } }")).unwrap(), Expr::Call(Op::Eq, _)));
+        let e = format!("{:#}", parse_value(&y("'{today+7}'")).unwrap_err());
+        assert!(e.contains("write a calculation, e.g. { add: [today, 7] }"), "{e}");
         // `{today}` without quotes is a YAML mapping: explained.
         let e = format!("{:#}", parse_cond(&y("{ due: { lt: {today} } }")).unwrap_err());
         assert!(e.contains("write \"{today}\" with quotes"), "{e}");
@@ -1604,7 +1613,7 @@ apps:
             values: [late, soon, ok]
             cases:
               - { when: { late: true }, then: late }
-              - { when: { due: { le: "{today+soon_days}" } }, then: soon }
+              - { when: { due: { le: { add: [today, soon_days] } } }, then: soon }
             else: ok
           left: { sub: [due, today] }
           week_before: { sub: [due, 7] }
@@ -1619,14 +1628,14 @@ apps:
           due_year: { year: due }
           due_month: { month: due }
           due_day: { day: due }
-          in_horizon: { when: { due: { le: "{today+horizon}" } } }
+          in_horizon: { when: { due: { le: { add: [today, horizon] } } } }
       note:
         links:
           by: { to: member, reverse: notes, default: "{me}" }
         fields:
           text: { type: string, default: "(none)" }
           status: { type: enum, values: [todo, done], default: todo }
-          due: { type: date, default: "{today+14}" }
+          due: { type: date, default: { add: [today, 14] } }
           at: { type: datetime, default: "{now}" }
           size: { type: number, default: 2.5 }
 "#;
@@ -1782,9 +1791,9 @@ apps:
     /// filter `filter` on issues.
     fn load(extra_issue_fields: &str, filter: &str) -> Result<Config, String> {
         let mut yaml = YAML.replace(
-            "          in_horizon: { when: { due: { le: \"{today+horizon}\" } } }\n",
+            "          in_horizon: { when: { due: { le: { add: [today, horizon] } } } }\n",
             &format!(
-                "          in_horizon: {{ when: {{ due: {{ le: \"{{today+horizon}}\" }} }} }}\n{extra_issue_fields}"
+                "          in_horizon: {{ when: {{ due: {{ le: {{ add: [today, horizon] }} }} }} }}\n{extra_issue_fields}"
             ),
         );
         if !filter.is_empty() {
@@ -1859,7 +1868,7 @@ apps:
             let mut cfg: Config = serde_yaml::from_str(&yaml).map_err(|e| e.to_string())?;
             cfg.finish_load().map(|_| cfg).map_err(|e| format!("{e:#}"))
         };
-        let cfg = with("  a: 1\n  b: { add: [a, 2] }\n  c: '{today+b}'").unwrap();
+        let cfg = with("  a: 1\n  b: { add: [a, 2] }\n  c: { add: [today, b] }").unwrap();
         assert_eq!(
             cfg.apps["a"].vars["b"],
             super::Expr::Call(super::Op::Add, vec![super::Expr::Number(1.0), super::Expr::Number(2.0)])

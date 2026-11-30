@@ -222,7 +222,7 @@ pub struct Field {
     /// Decimals of a computed number.
     pub decimals: Option<u32>,
     /// Value proposed for a new row (stored fields): a value or a
-    /// calculation without fields (`"{today+14}"`, `"{me}"`).
+    /// calculation without fields (`{ add: [today, 14] }`, `"{me}"`).
     pub default: Option<serde_yaml::Value>,
     /// `default`, parsed and checked (filled at load).
     #[serde(skip)]
