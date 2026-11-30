@@ -47,10 +47,12 @@ pub(super) async fn login(State(st): St, Form(f): Form<LoginForm>) -> Page {
     // Argon2 is deliberately slow: keep it off the async workers.
     let ok = tokio::task::spawn_blocking(move || auth::verify(hash.as_deref(), &password)).await?;
     if !st.cfg.auth_enabled() || !ok {
+        log::warn!("login refused for {:?}", f.username);
         let mut res = login_form(&st, &next, Some("Invalid user or password."));
         *res.status_mut() = StatusCode::UNAUTHORIZED;
         return Ok(res);
     }
+    log::info!("login: {}", f.username);
     let token = st.sessions.create(&f.username)?;
     let cookie =
         format!("{}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}", auth::COOKIE, auth::SESSION_TTL.as_secs());
@@ -61,6 +63,9 @@ pub(super) async fn login(State(st): St, Form(f): Form<LoginForm>) -> Page {
 
 pub(super) async fn logout(State(st): St, req: Request) -> Response {
     if let Some(token) = auth::cookie_token(req.headers()) {
+        if let Some(user) = st.sessions.user(&token) {
+            log::info!("logout: {user}");
+        }
         st.sessions.remove(&token);
     }
     let mut res = Redirect::to("/login").into_response();

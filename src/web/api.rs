@@ -33,7 +33,7 @@ impl ApiError {
 
 impl From<anyhow::Error> for ApiError {
     fn from(e: anyhow::Error) -> Self {
-        eprintln!("api error: {e:#}");
+        log::error!("api: {e:#}");
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error (details in the server log)")
     }
 }

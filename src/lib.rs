@@ -23,7 +23,14 @@ pub fn open(path: &Path) -> Result<(Arc<web::AppState>, axum::Router)> {
     let cfg = config::Config::load(path)?;
     if let Some(conn) = check::open_existing(&cfg.database)? {
         let report = check::database(&conn, &cfg)?;
-        eprint!("{}", report.lines(&[check::Level::Error, check::Level::Warning, check::Level::Note]));
+        for f in &report.findings {
+            let level = match f.level {
+                check::Level::Error => log::Level::Error,
+                check::Level::Warning => log::Level::Warn,
+                check::Level::Note => log::Level::Info,
+            };
+            log::log!(level, "database: {}", f.text());
+        }
         if report.has_errors() {
             bail!(
                 "the database {} does not fit the config ({} above), nothing was changed",
@@ -39,7 +46,7 @@ pub fn open(path: &Path) -> Result<(Arc<web::AppState>, axum::Router)> {
     }
     if let Some(seed) = &cfg.seed {
         for (app, n) in seed::load(&conn, &cfg, Path::new(seed))? {
-            println!("seed: {n} rows inserted into app '{app}'");
+            log::info!("seed: {} inserted into app '{app}'", check::plural(n as i64, "row"));
         }
     }
     let state = Arc::new(web::AppState { cfg, conn: Mutex::new(conn), sessions: Default::default() });

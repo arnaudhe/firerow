@@ -84,7 +84,31 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/login", get(login_page).post(login))
         .route("/logout", post(logout))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth))
+        .layer(middleware::from_fn(log_request))
         .with_state(state)
+}
+
+/// One log line per request: method, path, status, time, and the logged-in
+/// user. Assets are logged at `debug`, the rest at `info` (`warn` for
+/// server errors).
+async fn log_request(req: Request, next: Next) -> Response {
+    let start = std::time::Instant::now();
+    let (method, path) = (req.method().clone(), req.uri().path().to_string());
+    let res = next.run(req).await;
+    let status = res.status();
+    let level = if status.is_server_error() {
+        log::Level::Warn
+    } else if path.starts_with("/assets/") {
+        log::Level::Debug
+    } else {
+        log::Level::Info
+    };
+    let user = match res.extensions().get::<Viewer>() {
+        Some(Viewer(Some(u))) => format!(" ({u})"),
+        _ => String::new(),
+    };
+    log::log!(level, "{method} {path} {} {}ms{user}", status.as_u16(), start.elapsed().as_millis());
+    res
 }
 
 // ---------------------------------------------------------------------------
@@ -134,8 +158,10 @@ async fn require_auth(State(st): St, mut req: Request, next: Next) -> Response {
             return res;
         }
     }
-    req.extensions_mut().insert(Viewer(user));
-    next.run(req).await
+    req.extensions_mut().insert(Viewer(user.clone()));
+    let mut res = next.run(req).await;
+    res.extensions_mut().insert(Viewer(user)); // for the request log
+    res
 }
 
 /// `url` if it is a path of this site, safe to redirect to: a single leading
@@ -170,7 +196,7 @@ impl<E: Into<anyhow::Error>> From<E> for AppError {
 impl IntoResponse for AppError {
     /// Details (SQL errors…) go to the server log, not to the browser.
     fn into_response(self) -> Response {
-        eprintln!("error: {:#}", self.0);
+        log::error!("{:#}", self.0);
         (StatusCode::INTERNAL_SERVER_ERROR, "Internal error (details in the server log).").into_response()
     }
 }
