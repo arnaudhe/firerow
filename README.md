@@ -561,6 +561,21 @@ curl -H "Authorization: Bearer frw_6abbcf1b20a9c9ddbf55a0b1ade3f6c507d67dff21d3d
 - URLs: `/a/<app>` (overview), `/a/<app>/v/<view>`, `/a/<app>/t/<table>`,
   `/a/<app>/t/<table>/<id>`.
 
+### Logs
+
+The server logs to stderr: startup, the database check, seeding, logins and
+one line per request (method, path, status, time, user; assets only at
+`debug`). `RUST_LOG` sets the level: `info` by default, `warn` for problems
+only, `debug` for more (`RUST_LOG=firerow=debug` for firerow alone).
+
+```text
+[2026-11-30T22:02:49Z INFO  firerow::web::session] login: admin
+[2026-11-30T22:02:49Z INFO  firerow::web] GET /a/events/v/events 200 1ms (admin)
+```
+
+Under systemd, lines go to the journal with their priority, without a time
+(the journal adds it): `journalctl -u firerow -p warning` shows the problems.
+
 ### Changing the config
 
 At startup, firerow compares the database with the config **before** it
@@ -635,7 +650,7 @@ pre-releases). Bump `version` in `Cargo.toml` first.
 | `src/web/api.rs` | the JSON API and its token authentication |
 | `src/web/session.rs`, `src/web/assets.rs` | login / logout; assets and icons |
 | `src/assets/` | `app.css`, `app.js`, `themes/*.css`, `icon.svg` — compiled into the binary, served under `/assets/` with a content hash |
-| `src/lib.rs`, `src/main.rs` | `firerow::open` (config, database, router); the command line |
+| `src/lib.rs`, `src/main.rs` | `firerow::open` (config, database, router); the command line and the log |
 | `tests/demo.rs` | end-to-end tests on fresh copies of the examples, through the router in memory: pages, forms, access rights, origin and redirect checks, board moves, API |
 | `scripts/smoke.sh` | starts the built binary on the events example and checks a few pages and API calls |
 | `examples/` | the examples: `events`, `family`, `erp`, `tracker` |

@@ -68,6 +68,16 @@ impl Report {
     }
 }
 
+impl Finding {
+    /// On one line, without the level (for the log): `place: message (hint: …)`.
+    pub fn text(&self) -> String {
+        match &self.hint {
+            Some(h) => format!("{}: {} (hint: {h})", self.place, self.message),
+            None => format!("{}: {}", self.place, self.message),
+        }
+    }
+}
+
 impl fmt::Display for Finding {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let level = match self.level {

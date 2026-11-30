@@ -22,10 +22,12 @@ async fn main() -> Result<()> {
             println!();
             println!("environment: FIREROW_HOST, FIREROW_PORT override `server` in the config");
             println!("             (e.g. FIREROW_HOST=0.0.0.0 in a container)");
+            println!("             RUST_LOG sets the log level (default: info; e.g. RUST_LOG=debug)");
             return Ok(());
         }
         _ => {}
     }
+    init_logging();
     let path: PathBuf = arg.map(PathBuf::from).unwrap_or_else(|| "firerow.yaml".into());
     let (state, router) = firerow::open(&path)?;
     let cfg = &state.cfg;
@@ -37,11 +39,11 @@ async fn main() -> Result<()> {
         Err(_) => cfg.server.port,
     };
     let addr = format!("{host}:{port}");
-    println!("firerow: {} → http://{addr}", cfg.database);
     if !cfg.auth_enabled() {
-        println!("warning: no users defined, authentication is disabled");
+        log::warn!("no users defined: authentication is disabled");
     }
     let listener = tokio::net::TcpListener::bind(&addr).await.with_context(|| format!("cannot listen on {addr}"))?;
+    log::info!("firerow {} on http://{addr} (database {})", env!("CARGO_PKG_VERSION"), cfg.database);
     axum::serve(listener, router).await?;
     Ok(())
 }
@@ -95,4 +97,26 @@ fn check(path: &std::path::Path) -> Result<bool> {
         println!("firerow would not start: fix the errors above");
     }
     Ok(errors == 0)
+}
+
+/// The server's log, on stderr: `info` and above, unless `RUST_LOG` says
+/// otherwise (`warn`, `debug`, `firerow=debug`…). Under systemd, where
+/// `JOURNAL_STREAM` is set, each line starts with its priority (`<3>` for
+/// errors…) so that the journal records it (`journalctl -p warning`), and
+/// without a time, which the journal adds.
+fn init_logging() {
+    use std::io::Write;
+    let mut logger = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
+    if std::env::var_os("JOURNAL_STREAM").is_some() {
+        logger.format(|buf, record| {
+            let priority = match record.level() {
+                log::Level::Error => 3,
+                log::Level::Warn => 4,
+                log::Level::Info => 6,
+                log::Level::Debug | log::Level::Trace => 7,
+            };
+            writeln!(buf, "<{priority}>{}", record.args())
+        });
+    }
+    logger.init();
 }
