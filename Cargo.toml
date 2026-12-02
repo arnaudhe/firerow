@@ -7,6 +7,7 @@ edition = "2024"
 anyhow = "1.0.105"
 argon2 = "0.6.0"
 axum = "0.8"
+blake3 = "1.8"
 chrono = "0.4.45"
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 getrandom = "0.4"

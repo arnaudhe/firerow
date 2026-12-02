@@ -12,7 +12,7 @@ does.
 - [Calculations](#calculations)
   - Numbers: [`add` `sub` `mul`](#add-sub-mul) · [`div`](#div) · [`mod`](#mod) · [`round`](#round)
   - Dates: [date arithmetic](#date-arithmetic) · [`year` `month` `day`](#year-month-day)
-  - Values: [`value`](#value)
+  - Values: [`value`](#value) · [`hash`](#hash)
   - Decisions: [`when`](#when) · [`if` `then` `else`](#if-then-else) · [`cases`](#cases)
   - Linked rows: [`count`](#count) · [`sum` `mean`](#sum-mean) · [`min` `max`](#min-max)
 - [Types](#types)
@@ -340,6 +340,33 @@ the parts read are URL-encoded and the spaces of the literal text become
 map: { type: url, value: "https://www.openstreetmap.org/search?query={name} {city}" }
 ```
 
+#### `hash`
+
+```yaml
+digest: { hash: "{file}" }                                # BLAKE3, 43 characters
+short:  { hash: "{file}", bytes: 12 }                     # the first 12 bytes: 16 characters
+token:  { hash: "{album}/{file}", context: "acme photos 2026 ids", secret: "{photo_secret}", bytes: 12 }
+link:   { type: url, value: "https://photos.example.org/m/{token}" }
+```
+
+The [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) hash of a value read as
+text (as in a composed text: a link gives its label), as a text in URL-safe
+base64 without padding (`A-Z a-z 0-9 - _`), ready to go in a URL. It gives a
+stable identifier to share with another tool that computes the same hash.
+
+- `bytes` keeps the first bytes of the hash, 1 to 32 (32 by default): 12 bytes
+  make 16 characters.
+- `context` makes a keyed hash: the key is BLAKE3's `derive_key(context,
+  secret)`, then the value is hashed with `keyed_hash(key, value)`. The
+  context is a fixed text, unique to the use (BLAKE3 recommends naming the
+  application, a date and the purpose).
+- `secret` is the key material, a value (often a [variable](#variables)):
+  without it, the secret is the empty text, and anyone who knows the context
+  and the value can compute the hash.
+
+An empty value (or an empty secret read from a name) gives an empty hash. The
+value is hashed exactly as it reads: `photos/a.jpg` and `photos//a.jpg` differ.
+
 ### Decisions
 
 #### `when`
@@ -471,6 +498,7 @@ empty link). Expressions follow SQL's rules, with a few choices:
   `{ name: null }` or `{ name: { not: null } }` for emptiness itself.
 - **Texts skip empty parts**: `"{name} ({city})"` gives `Hangar ()` without a
   city; a text whose parts are all empty is empty.
+- **`hash`** of an empty value is empty.
 - **Aggregates**: over no rows, `count` and `sum` give `0`; `mean`, `min` and
   `max` are empty. Empty values are skipped by `sum`, `mean`, `min` and `max`.
 
