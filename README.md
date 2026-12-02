@@ -261,7 +261,7 @@ label:  { value: "{first} {last}" }                              # a value
 |---|---|
 | tests (right of a name) | a value, `[values]`, `null`, `not`, `lt` `le` `gt` `ge`, `contains` `starts` `ends` |
 | logic (in a condition) | several keys (and), `or`, `not` |
-| calculations | `add` `sub` `mul` `div` `mod` `round`, `year` `month` `day`, `value` |
+| calculations | `add` `sub` `mul` `div` `mod` `round`, `year` `month` `day`, `value`, `hash` |
 | decisions | `when`, `if` + `then` / `else`, `cases` + `else` |
 | linked rows | `count` `sum` `mean` `min` `max`, with `where` |
 
@@ -284,6 +284,7 @@ fields:
   age:      { sub: [today, birth] }                   # days
   events:   { count: events }                         # rows of the link `events`
   open:     { count: assigned, where: { status: { not: done } } }
+  token:    { hash: "{path}", context: "acme files 2026 ids", secret: "{files_secret}", bytes: 12 }
   health:
     type: enum
     values: [{ value: late, color: red }, { value: ok, color: green }]

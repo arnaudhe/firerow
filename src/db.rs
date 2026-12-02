@@ -81,9 +81,50 @@ pub fn register_functions(conn: &Connection) -> Result<()> {
             })
         },
     )?;
+    // BLAKE3 of a text, in URL-safe base64 (`hash`): keyed when there is a
+    // context, with the key derived from the context and the secret.
+    conn.create_scalar_function(
+        "firerow_blake3",
+        4,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            let text = |i| -> Option<Vec<u8>> {
+                match ctx.get_raw(i) {
+                    ValueRef::Null => None,
+                    ValueRef::Integer(n) => Some(n.to_string().into_bytes()),
+                    ValueRef::Real(f) => Some(f.to_string().into_bytes()),
+                    ValueRef::Text(t) | ValueRef::Blob(t) => Some(t.to_vec()),
+                }
+            };
+            let Some(value) = text(0) else { return Ok(None) };
+            let hash = match text(1) {
+                None => blake3::hash(&value),
+                Some(context) => {
+                    let Some(secret) = text(2) else { return Ok(None) };
+                    let key = blake3::derive_key(&String::from_utf8_lossy(&context), &secret);
+                    blake3::keyed_hash(&key, &value)
+                }
+            };
+            let bytes = ctx.get::<i64>(3)?.clamp(1, 32) as usize;
+            Ok(Some(base64url(&hash.as_bytes()[..bytes])))
+        },
+    )?;
     // The user of the current request, for `{me}` (see `set_user`).
     conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS firerow_session (user TEXT)")?;
     Ok(())
+}
+
+/// URL-safe base64 without padding (RFC 4648, section 5).
+pub fn base64url(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
+        for i in 0..=chunk.len() {
+            out.push(DIGITS[(n >> (18 - 6 * i) & 63) as usize] as char);
+        }
+    }
+    out
 }
 
 /// Sets the user the next queries run for (`$me` in expressions); `None`
@@ -841,6 +882,42 @@ apps:
         assert_eq!(show(&get(&conn, a, "task", id).unwrap().unwrap().values[1]), "1");
         set_field(&conn, a, "task", id, "done", "").unwrap();
         assert_eq!(show(&get(&conn, a, "task", id).unwrap().unwrap().values[1]), "0");
+    }
+
+    #[test]
+    fn hashes() {
+        let yaml = r#"
+database: ":memory:"
+variables:
+  photo_secret: s3cret
+apps:
+  t:
+    tables:
+      photo:
+        fields:
+          album: string
+          file: string
+          plain: { hash: "{file}" }
+          short: { hash: "{file}", bytes: 7 }
+          token: { hash: "{album}/{file}", context: "example 2026 ids", secret: "{photo_secret}", bytes: 12 }
+          link: { type: url, value: "https://photos.example/m/{token}" }
+"#;
+        let mut cfg: crate::config::Config = serde_yaml::from_str(yaml).unwrap();
+        cfg.finish_load().unwrap();
+        let a = &cfg.apps["t"];
+        let conn = Connection::open_in_memory().unwrap();
+        sync_schema(&conn, a).unwrap();
+        insert(&conn, a, "photo", None, &form(&[("album", "photos"), ("file", "a.jpg")])).unwrap();
+        insert(&conn, a, "photo", None, &form(&[("file", "abc")])).unwrap();
+        let rows = fetch(&conn, a, "photo", Filter::All, None).unwrap();
+        let v = |r: usize, f: usize| show(&rows[r].values[f]);
+        // Reference values computed with the blake3 crate and RFC 4648 base64url.
+        assert_eq!(v(0, 4), "Tli1awIYDNTv-j6S");
+        assert_eq!(v(0, 5), "https://photos.example/m/Tli1awIYDNTv-j6S");
+        assert_eq!(v(1, 2), "ZDezrDhGUTP_tjt1JzqNtUjFWEZdedsD_TWcbNW9nYU");
+        assert_eq!(v(1, 3), "ZDezrDhGUQ");
+        assert_eq!(base64url(&blake3::hash(b"abc").as_bytes()[..8]), "ZDezrDhGUTM");
+        assert_eq!(base64url(b""), "");
     }
 
     #[test]

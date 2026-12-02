@@ -82,6 +82,9 @@ pub enum Op {
     Year,
     Month,
     Day,
+    /// BLAKE3 of a value as text: `[value, context, secret, bytes]`, the
+    /// context and the secret `Null` for a plain hash.
+    Hash,
     Eq,
     Lt,
     Le,
@@ -118,6 +121,7 @@ impl Op {
             Op::Year => "year",
             Op::Month => "month",
             Op::Day => "day",
+            Op::Hash => "hash",
             Op::Eq => "a test",
             Op::Lt => "lt",
             Op::Le => "le",
@@ -140,9 +144,9 @@ impl Op {
 /// calculation), with the keys that go with them.
 const CALCS: &[&str] = &[
     "add", "sub", "mul", "div", "mod", "round", "year", "month", "day", "value", "when", "if", "cases", "count", "sum",
-    "mean", "min", "max",
+    "mean", "min", "max", "hash",
 ];
-const COMPANIONS: &[&str] = &["then", "else", "where"];
+const COMPANIONS: &[&str] = &["then", "else", "where", "context", "secret", "bytes"];
 
 /// Whether `k` belongs to a calculation (a computed field's definition).
 pub fn is_calc_key(k: &str) -> bool {
@@ -422,6 +426,7 @@ pub fn parse_calc(m: &Mapping) -> Result<Expr> {
         "if" => &["then", "else"],
         "cases" => &["else"],
         "count" | "sum" | "mean" | "min" | "max" => &["where"],
+        "hash" => &["context", "secret", "bytes"],
         _ => &[],
     };
     if let Some(extra) = with.keys().find(|w| !allowed.contains(w)) {
@@ -442,6 +447,25 @@ pub fn parse_calc(m: &Mapping) -> Result<Expr> {
             "day" => call(Op::Day, operands(v, 1, 1)?),
             "value" => parse_value(v),
             "when" => parse_cond(v),
+            "hash" => {
+                let context = match with.get("context") {
+                    None => Expr::Null,
+                    Some(Yaml::String(c)) if !c.is_empty() => Expr::Text(c.clone()),
+                    Some(_) => bail!("'context' is a fixed text, e.g. context: \"my app 2026 ids\""),
+                };
+                let secret = match with.get("secret") {
+                    None if context == Expr::Null => Expr::Null,
+                    None => Expr::Text(String::new()),
+                    Some(_) if context == Expr::Null => bail!("'secret' needs a 'context' to derive the key"),
+                    Some(s) => parse_value(s).context("in 'secret'")?,
+                };
+                let bytes = match with.get("bytes") {
+                    None => 32.0,
+                    Some(Yaml::Number(n)) if n.as_u64().is_some_and(|n| (1..=32).contains(&n)) => n.as_f64().unwrap(),
+                    Some(_) => bail!("'bytes' is a whole number from 1 to 32"),
+                };
+                call(Op::Hash, vec![parse_value(v)?, context, secret, Expr::Number(bytes)])
+            }
             "if" => call(
                 Op::If,
                 vec![
@@ -1107,6 +1131,13 @@ impl<'a> Checker<'a> {
                 let (a, b) = args[1..].split_at_mut(1);
                 self.same(&mut a[0], &mut b[0], table).context("'then' and 'else' must have the same type")
             }
+            Op::Hash => {
+                self.check(&mut args[0], table)?;
+                if args[2] != Expr::Null {
+                    self.check(&mut args[2], table).context("in 'secret'")?;
+                }
+                Ok(Type::Text)
+            }
             Op::Year | Op::Month | Op::Day => {
                 if is_literal(&args[0]) {
                     self.lit(&mut args[0], &Type::Date, table)?;
@@ -1318,6 +1349,13 @@ pub fn sql(app: &App, e: &Expr, table: &str, depth: usize) -> String {
             Op::Year => format!("CAST(strftime('%Y', {}) AS INTEGER)", sub(&a[0])),
             Op::Month => format!("CAST(strftime('%m', {}) AS INTEGER)", sub(&a[0])),
             Op::Day => format!("CAST(strftime('%d', {}) AS INTEGER)", sub(&a[0])),
+            Op::Hash => {
+                let text = |e: &Expr| match e {
+                    Expr::Null => "NULL".into(),
+                    e => text_sql(app, e, table, depth, false),
+                };
+                format!("firerow_blake3({}, {}, {}, {})", text(&a[0]), sub(&a[1]), text(&a[2]), sub(&a[3]))
+            }
             Op::DateDiff => format!("CAST(julianday({}) - julianday({}) AS INTEGER)", sub(&a[0]), sub(&a[1])),
             Op::DatetimeDiff => format!("(julianday({}) - julianday({}))", sub(&a[0]), sub(&a[1])),
         },
@@ -1893,6 +1931,12 @@ apps:
         for (fields, filter, want) in [
             ("", "{ due: { lt: 2026-13-01 } }", "not a date"),
             ("", "{ status: dnoe }", "not one of the values (todo, doing, done)"),
+            ("          h: { hash: key, bytes: 4 }\n", "", "'key' is a literal text here"),
+            ("          h: { hash: \"{key}\", bytes: 40 }\n", "", "'bytes' is a whole number from 1 to 32"),
+            ("          h: { hash: \"{key}\", secret: x }\n", "", "'secret' needs a 'context'"),
+            ("          h: { hash: \"{key}\", context: { add: [1, 2] } }\n", "", "'context' is a fixed text"),
+            ("          h: { hash: \"{key}\", where: { status: done } }\n", "", "'where' does not go with 'hash'"),
+            ("          h: { hash: \"{nope}\" }\n", "", "nope"),
             ("", "{ assignee: ann }", "not an id of 'member'"),
             ("", "{ status: { lt: todo } }", "cannot order"),
             ("", "{ due: '{points}' }", "cannot combine a date (due) with a number (points)"),
