@@ -13,6 +13,7 @@ does.
   - Numbers: [`add` `sub` `mul`](#add-sub-mul) · [`div`](#div) · [`mod`](#mod) · [`round`](#round)
   - Dates: [date arithmetic](#date-arithmetic) · [`year` `month` `day`](#year-month-day)
   - Values: [`value`](#value) · [`hash`](#hash)
+  - Texts: [`left` `right`](#left-right) · [`length`](#length) · [`before` `after`](#before-after)
   - Decisions: [`when`](#when) · [`if` `then` `else`](#if-then-else) · [`cases`](#cases)
   - Linked rows: [`count`](#count) · [`sum` `mean`](#sum-mean) · [`min` `max`](#min-max)
 - [Types](#types)
@@ -337,8 +338,11 @@ the parts read are URL-encoded and the spaces of the literal text become
 `%20`, so the result is a valid link:
 
 ```yaml
-map: { type: url, value: "https://www.openstreetmap.org/search?query={name} {city}" }
+map: { type: url, value: "https://www.openstreetmap.org/search?query={name} {city}", text: "Map of {city}" }
 ```
+
+`text` sets the link's text (a value or a calculation, on the row), stored
+and computed `url` fields alike; the link itself is shown when it is empty.
 
 #### `hash`
 
@@ -366,6 +370,48 @@ stable identifier to share with another tool that computes the same hash.
 
 An empty value (or an empty secret read from a name) gives an empty hash. The
 value is hashed exactly as it reads: `photos/a.jpg` and `photos//a.jpg` differ.
+
+### Texts
+
+Texts are counted in characters as seen (grapheme clusters, Unicode UAX
+#29), never in bytes: `é` is one character whether it is typed as one code
+point or as `e` and a combining accent, and so are a flag (`🇫🇷`) or an
+emoji made of several (`👨‍👩‍👧`), which are never cut. The text read is the
+value as shown in a composed text (a link gives its label, a bool yes / no),
+and an empty result is empty.
+
+#### `left` `right`
+
+```yaml
+initial: { left: [first_name, 1] }        # "Ann" → "A"
+year:    { left: [reference, 4] }         # "2026-ABC" → "2026"
+suffix:  { right: [reference, 3] }        # "2026-ABC" → "ABC"
+stem:    { left: [file, -4] }             # "photo.jpg" → "photo" (all but the last 4)
+rest:    { right: [reference, -5] }       # "2026-ABC" → "ABC" (all but the first 5)
+```
+
+The first or last *n* characters of a text; a negative *n* drops that many
+characters from the other end instead. Past the length, the whole text (or,
+negative, nothing). *n* is a whole number or a calculation; empty, the
+result is empty.
+
+#### `length`
+
+```yaml
+size: { length: comment }                 # number of characters
+```
+
+#### `before` `after`
+
+```yaml
+domain:    { before: [{ after: [website, "://"] }, "/"] }   # https://github.com/x → github.com
+extension: { after: [file, "."] }                          # "photo.jpg" → "jpg"
+first:     { before: [name, " "] }                         # "Ann Lee" → "Ann"
+```
+
+The text before or after the first occurrence of a separator. Without the
+separator, `before` gives the whole text and `after` nothing. The separator
+is a literal text (`"{name}"` reads it from a name).
 
 ### Decisions
 
@@ -508,6 +554,7 @@ empty link). Expressions follow SQL's rules, with a few choices:
 |---|---|---|
 | a computed field (`div:`, `if:`, `sum:`…) | a calculation | the row's names, variables |
 | `display` | a value or a calculation, made text | the row's names, variables |
+| a url field's `text` | a value or a calculation, made text | the row's names, variables |
 | a view's `filter` | a condition | the row's names, variables |
 | `where` of an aggregate | a condition | the linked row's names, variables |
 | a field's `default` | a value or a calculation, of the field's type | variables only (the row does not exist yet) |

@@ -1,10 +1,16 @@
+// The text a search looks in: what is shown, and the full address of links.
+function searchText(el) {
+  const links = [...el.querySelectorAll('.ext[title]')].map(a => a.title);
+  return [el.textContent, ...links].join(' ').toLowerCase();
+}
+
 function initColumns(root) {
 root.querySelectorAll('.col').forEach(col => {
   const filter = col.querySelector('input.filter');
   if (filter) filter.addEventListener('input', () => {
     const q = filter.value.trim().toLowerCase();
     const items = [...col.querySelectorAll('li.item')];
-    items.forEach(li => { li.hidden = q !== '' && !li.textContent.toLowerCase().includes(q); });
+    items.forEach(li => { li.hidden = q !== '' && !searchText(li).includes(q); });
     filteredCount(col.querySelector('.col-head .pill'), q, items);
   });
 });
@@ -151,7 +157,7 @@ root.querySelectorAll('.tcard').forEach(card => {
   const filter = card.querySelector('input.tfilter');
   if (filter) filter.addEventListener('input', () => {
     const q = filter.value.trim().toLowerCase();
-    rows().forEach(tr => { tr.hidden = q !== '' && !tr.textContent.toLowerCase().includes(q); });
+    rows().forEach(tr => { tr.hidden = q !== '' && !searchText(tr).includes(q); });
     filteredCount(card.querySelector('.tcard-title .pill'), q, rows());
     totals(card, rows().filter(tr => !tr.hidden));
   });

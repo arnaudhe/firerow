@@ -192,6 +192,16 @@ async fn fields_are_displayed_with_their_format() {
     assert_eq!((pcb["fields"]["bare_price"].clone(), pcb["fields"]["price"].clone()), (json!(2.4), json!(5.78)));
     let form = &page[page.find("Edit record").unwrap()..];
     assert!(form.contains(r#"value="2.4""#), "forms edit the value");
+
+    // Links show their `text`, or the shortened link.
+    let events = Demo::new();
+    let admin = events.login("admin").await;
+    let page = events.get("/a/events/t/site", Some(&admin)).await.body;
+    assert!(page.contains(r#"title="https://www.paris-expo.example/salons/2026">www.paris-expo.example ↗"#), "{page}");
+    assert!(page.contains(">Map of Lyon ↗<"), "a computed link with its text");
+    let edit = events.get("/a/events/t/site/2", Some(&admin)).await.body;
+    let form = &edit[edit.find("Edit record").unwrap()..];
+    assert!(form.contains(r#"value="https://www.paris-expo.example/salons/2026""#), "forms edit the link");
 }
 
 /// Every example loads, fills itself from its seed, and every page of each of
@@ -591,8 +601,10 @@ fn a_database_that_does_not_fit_the_config_is_refused() {
     let demo = Demo::example("events");
     let config = demo._dir.path().join("events.yaml");
     let yaml = std::fs::read_to_string(&config).unwrap();
-    let changed =
-        yaml.replace("website: url ", "site_url: url ").replace("budget: { type: number,", "budget: { type: string,");
+    let changed = yaml
+        .replace("          website: ", "          site_url: ")
+        .replace("\"{website}\"", "\"{site_url}\"")
+        .replace("budget: { type: number,", "budget: { type: string,");
     std::fs::write(&config, &changed).unwrap();
     let err = firerow::open(&config).err().expect("refused").to_string();
     assert!(err.contains("does not fit the config (2 errors above), nothing was changed"), "{err}");

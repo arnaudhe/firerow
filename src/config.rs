@@ -230,6 +230,12 @@ pub struct Field {
     /// value (`"{value} €"`); `{{` and `}}` are literal braces. Display
     /// only: sorting, filters, calculations, forms and the API use the value.
     pub display: Option<String>,
+    /// The text of a `url` field's link, computed for each row (`"{name}"`,
+    /// `Documentation`, a calculation); the link itself when empty.
+    pub text: Option<serde_yaml::Value>,
+    /// `text`, parsed and checked (filled at load).
+    #[serde(skip)]
+    pub text_expr: Option<Expr>,
     /// Value proposed for a new row (stored fields): a value or a
     /// calculation without fields (`{ add: [today, 14] }`, `"{me}"`).
     pub default: Option<serde_yaml::Value>,
@@ -961,6 +967,11 @@ impl App {
                     // A stored bool is never empty: no unless told otherwise.
                     f.default_expr = Some(Expr::Bool(false));
                 }
+                if let Some(text) = &f.text {
+                    let mut e = expr::parse_value(text).with_context(|| format!("{}: text", ctx()))?;
+                    expr::inline_vars(&mut e, &vars).with_context(|| format!("{}: text", ctx()))?;
+                    f.text_expr = Some(e);
+                }
                 let Some(calc) = &f.calc else { continue };
                 if f.required {
                     bail!("{}: a computed field cannot be required", ctx());
@@ -999,6 +1010,7 @@ impl App {
         let mut labels = vec![];
         let mut filters = vec![];
         let mut vars = vec![];
+        let mut texts = vec![];
         {
             let mut checker = Checker::new(self);
             let any_table = self.tables.keys().next().cloned().unwrap_or_default();
@@ -1015,6 +1027,13 @@ impl App {
                             .default_value(&mut d, tname, f)
                             .with_context(|| format!("table '{tname}': field '{fname}': default"))?;
                         defaults.push((tname.clone(), fname.clone(), d));
+                    }
+                    if let Some(e) = &f.text_expr {
+                        let mut e = e.clone();
+                        checker
+                            .check(&mut e, tname)
+                            .with_context(|| format!("table '{tname}': field '{fname}': text"))?;
+                        texts.push((tname.clone(), fname.clone(), e));
                     }
                     if f.is_computed() {
                         let r = checker
@@ -1059,6 +1078,13 @@ impl App {
                 field.values = Some(values);
             }
             field.expr = Some(e);
+        }
+        for (t, f, e) in texts {
+            let field = &mut self.tables[&t].fields[&f];
+            if field.kind != FieldType::Url {
+                bail!("table '{t}': field '{f}': 'text' is the text of a link, for a url field only");
+            }
+            field.text_expr = Some(e);
         }
         for (t, f, d) in defaults {
             self.tables[&t].fields[&f].default_expr = Some(d);
