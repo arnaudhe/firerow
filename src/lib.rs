@@ -49,6 +49,7 @@ pub fn open(path: &Path) -> Result<(Arc<web::AppState>, axum::Router)> {
             log::info!("seed: {} inserted into app '{app}'", check::plural(n as i64, "row"));
         }
     }
-    let state = Arc::new(web::AppState { cfg, conn: Mutex::new(conn), sessions: Default::default() });
+    let sessions = auth::Sessions::new(cfg.sessions.idle.0, cfg.sessions.max.0);
+    let state = Arc::new(web::AppState { cfg, conn: Mutex::new(conn), sessions });
     Ok((state.clone(), web::router(state)))
 }
