@@ -24,6 +24,9 @@ pub struct Config {
     /// Accounts allowed to log in. When empty, authentication is disabled.
     #[serde(default)]
     pub users: IndexMap<String, User>,
+    /// How long login sessions last.
+    #[serde(default)]
+    pub sessions: SessionConfig,
     /// Variables of every app (`name: value`), read with `{name}`.
     #[serde(default)]
     pub variables: IndexMap<String, serde_yaml::Value>,
@@ -102,6 +105,58 @@ pub struct ServerConfig {
 impl Default for ServerConfig {
     fn default() -> Self {
         Self { host: default_host(), port: default_port() }
+    }
+}
+
+/// Login sessions end after `idle` without a page opened (each page starts
+/// it again), and at the latest `max` after the login.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionConfig {
+    #[serde(default = "default_idle")]
+    pub idle: Span,
+    #[serde(default = "default_max")]
+    pub max: Span,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self { idle: default_idle(), max: default_max() }
+    }
+}
+
+fn default_idle() -> Span {
+    Span(std::time::Duration::from_secs(48 * 3600))
+}
+fn default_max() -> Span {
+    Span(std::time::Duration::from_secs(30 * 24 * 3600))
+}
+
+/// A duration written with its unit: `90m`, `48h`, `30d` (or seconds, `s`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Span(pub std::time::Duration);
+
+impl std::str::FromStr for Span {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        let err = || format!("invalid duration '{s}': write a whole number and a unit, e.g. 90m, 48h or 30d");
+        let s = s.trim();
+        let (n, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
+        let n: u64 = n.parse().map_err(|_| err())?;
+        let secs = match unit.trim() {
+            "s" => 1,
+            "m" => 60,
+            "h" => 3600,
+            "d" => 24 * 3600,
+            _ => return Err(err()),
+        };
+        n.checked_mul(secs).filter(|&t| t > 0).map(|t| Span(std::time::Duration::from_secs(t))).ok_or_else(err)
+    }
+}
+
+impl<'de> Deserialize<'de> for Span {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d)?.parse().map_err(serde::de::Error::custom)
     }
 }
 
@@ -734,6 +789,9 @@ impl Config {
         check_theme(&cfg.theme)?;
         for (name, app) in &cfg.apps {
             check_theme(&app.theme).with_context(|| format!("app '{name}'"))?;
+        }
+        if cfg.sessions.idle.0 > cfg.sessions.max.0 {
+            bail!("sessions: 'idle' is longer than 'max'");
         }
         for (name, user) in &cfg.users {
             if name.is_empty() || name.contains(char::is_whitespace) {
@@ -1408,6 +1466,28 @@ mod tests {
     }
 
     const BASE: &str = "      site: { fields: { name: string, city: string } }\n      event:\n        links: { site: { to: site, owner: true, reverse: events } }\n        fields: { title: string, n: number }";
+
+    #[test]
+    fn durations() {
+        let span = |s: &str| s.parse::<super::Span>().map(|d| d.0.as_secs());
+        assert_eq!([span("90m"), span("48h"), span("30d"), span("45s")], [Ok(5400), Ok(172800), Ok(2592000), Ok(45)]);
+        for bad in ["", "48", "h", "0h", "1.5h", "2w", "-1d"] {
+            assert!(span(bad).unwrap_err().contains("e.g. 90m, 48h or 30d"), "{bad}");
+        }
+        let load = |sessions: &str| {
+            let yaml = format!(
+                "database: x.db\n{sessions}apps: {{ a: {{ tables: {{ t: {{ fields: {{ n: string }} }} }} }} }}"
+            );
+            let mut cfg: Config = serde_yaml::from_str(&yaml).map_err(|e| e.to_string())?;
+            cfg.finish_load()
+                .map(|_| (cfg.sessions.idle.0.as_secs(), cfg.sessions.max.0.as_secs()))
+                .map_err(|e| e.to_string())
+        };
+        assert_eq!(load(""), Ok((48 * 3600, 30 * 24 * 3600)));
+        assert_eq!(load("sessions: { idle: 8h }\n"), Ok((8 * 3600, 30 * 24 * 3600)));
+        assert!(load("sessions: { idle: 2d, max: 1d }\n").unwrap_err().contains("'idle' is longer than 'max'"));
+        assert!(load("sessions: { idle: 2 days }\n").unwrap_err().contains("invalid duration '2 days'"));
+    }
 
     #[test]
     fn names_make_labels() {

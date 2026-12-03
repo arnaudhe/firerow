@@ -764,6 +764,7 @@ async fn session_cookies_are_secure_behind_https() {
     };
     let cookie = demo.send(login(None)).await.cookie.unwrap();
     assert!(!cookie.contains("Secure"), "{cookie}");
+    assert!(cookie.contains("; Max-Age=2592000"), "30 days at most: {cookie}");
     let cookie = demo.send(login(Some("https"))).await.cookie.unwrap();
     assert!(cookie.ends_with("; Secure"), "{cookie}");
 }

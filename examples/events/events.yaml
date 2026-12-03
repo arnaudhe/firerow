@@ -13,6 +13,9 @@ server:
   host: 127.0.0.1
   port: 8080
 
+# Logins end after 48h without a page opened, 30 days after the login at most.
+sessions: { idle: 48h, max: 30d }
+
 # Accounts. Passwords are salted Argon2id hashes made with `firerow hash-password`.
 # Demo accounts: admin / admin and user / user.
 users:

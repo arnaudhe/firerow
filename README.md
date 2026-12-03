@@ -534,6 +534,16 @@ app behind HTTPS in production. Behind an HTTPS proxy that says so
 (`X-Forwarded-Proto: https`, as Caddy does; with nginx, `proxy_set_header
 X-Forwarded-Proto $scheme;`), the cookie is also `Secure`.
 
+A session ends after **48 hours** without a page opened (each page starts the
+count again), and at the latest **30 days** after the login. Both are set with
+`sessions` (units `m`, `h`, `d`):
+
+```yaml
+sessions:
+  idle: 8h      # without a page opened (default 48h)
+  max: 7d       # after the login, whatever happens (default 30d)
+```
+
 ### JSON API
 
 Every app is available as JSON under `/api/`:

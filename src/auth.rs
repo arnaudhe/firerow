@@ -12,7 +12,6 @@ use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash}
 use axum::http::HeaderMap;
 
 pub const COOKIE: &str = "firerow_session";
-pub const SESSION_TTL: Duration = Duration::from_secs(12 * 3600);
 
 /// Hashes a password with Argon2id and a random salt, as a PHC string
 /// (`$argon2id$v=19$m=...,t=...,p=...$<salt>$<hash>`).
@@ -95,29 +94,68 @@ pub fn hash_password_cli() -> Result<()> {
     Ok(())
 }
 
-/// Logged-in sessions: token → (user, expiry). Lost on restart.
-#[derive(Default)]
-pub struct Sessions(Mutex<HashMap<String, (String, Instant)>>);
+/// A login session: it ends after `idle` without a page opened, and at the
+/// latest `max` after the login.
+struct Session {
+    user: String,
+    started: Instant,
+    seen: Instant,
+}
+
+/// Logged-in sessions, by token. Lost on restart.
+pub struct Sessions {
+    map: Mutex<HashMap<String, Session>>,
+    idle: Duration,
+    max: Duration,
+}
 
 impl Sessions {
-    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, (String, Instant)>> {
-        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    pub fn new(idle: Duration, max: Duration) -> Self {
+        Sessions { map: Default::default(), idle, max }
+    }
+
+    /// How long a session lasts at most (the cookie's `Max-Age`).
+    pub fn max(&self) -> Duration {
+        self.max
+    }
+
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Session>> {
+        self.map.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn alive(&self, s: &Session, now: Instant) -> bool {
+        now < s.seen + self.idle && now < s.started + self.max
     }
 
     pub fn create(&self, user: &str) -> Result<String> {
+        self.create_at(user, Instant::now())
+    }
+
+    fn create_at(&self, user: &str, now: Instant) -> Result<String> {
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).map_err(|e| anyhow!("no randomness: {e}"))?;
         let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         let mut map = self.map();
-        let now = Instant::now();
-        map.retain(|_, (_, exp)| *exp > now);
-        map.insert(token.clone(), (user.to_string(), now + SESSION_TTL));
+        map.retain(|_, s| self.alive(s, now));
+        map.insert(token.clone(), Session { user: user.to_string(), started: now, seen: now });
         Ok(token)
     }
 
+    /// The user of a live session, whose idle time starts again (a page was
+    /// opened); `None` when the session ended or never existed.
     pub fn user(&self, token: &str) -> Option<String> {
-        let map = self.map();
-        map.get(token).filter(|(_, exp)| *exp > Instant::now()).map(|(u, _)| u.clone())
+        self.user_at(token, Instant::now())
+    }
+
+    fn user_at(&self, token: &str, now: Instant) -> Option<String> {
+        let mut map = self.map();
+        let s = map.get_mut(token)?;
+        if !self.alive(s, now) {
+            map.remove(token);
+            return None;
+        }
+        s.seen = now;
+        Some(s.user.clone())
     }
 
     pub fn remove(&self, token: &str) {
@@ -140,6 +178,30 @@ pub fn cookie_token(headers: &HeaderMap) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sessions_slide_until_their_max() {
+        let h = |n: u64| Duration::from_secs(n * 3600);
+        let s = Sessions::new(h(48), h(30 * 24));
+        let t0 = Instant::now();
+        let token = s.create_at("ann", t0).unwrap();
+        assert_eq!(s.user_at(&token, t0 + h(47)).as_deref(), Some("ann"));
+        // Each page opened starts the idle time again: 47 + 47 hours.
+        assert_eq!(s.user_at(&token, t0 + h(94)).as_deref(), Some("ann"));
+        // Until 30 days after the login, however often pages are opened.
+        let mut t = t0 + h(94);
+        while t + h(40) < t0 + h(30 * 24) {
+            t += h(40);
+            assert_eq!(s.user_at(&token, t).as_deref(), Some("ann"));
+        }
+        assert_eq!(s.user_at(&token, t0 + h(30 * 24)), None);
+        assert_eq!(s.user_at(&token, t), None, "an ended session is gone");
+
+        // 48 hours without a page: ended.
+        let idle = s.create_at("bob", t0).unwrap();
+        assert_eq!(s.user_at(&idle, t0 + h(48)), None);
+        assert_eq!(s.user_at("nope", t0), None);
+    }
 
     #[test]
     fn tokens() {

@@ -66,7 +66,7 @@ pub(super) async fn login(State(st): St, headers: axum::http::HeaderMap, Form(f)
     let cookie = format!(
         "{}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}",
         auth::COOKIE,
-        auth::SESSION_TTL.as_secs(),
+        st.sessions.max().as_secs(),
         secure(&headers)
     );
     let mut res = Redirect::to(&next).into_response();
