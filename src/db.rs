@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use anyhow::{Context, Result};
 use chrono::{NaiveDate, NaiveDateTime};
 use rusqlite::{Connection, OptionalExtension, params_from_iter, types::Value};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::config::{App, Field, FieldType};
 use crate::expr::{Expr, alias, field_sql, label_sql};
@@ -17,6 +18,8 @@ pub struct Row {
     pub values: Vec<Value>,
     /// Display label (`display` template), computed by SQL.
     pub label: String,
+    /// The link text of each url field with a `text` (by field index).
+    pub texts: Vec<Option<String>>,
 }
 
 impl Row {
@@ -109,9 +112,55 @@ pub fn register_functions(conn: &Connection) -> Result<()> {
             Ok(Some(base64url(&hash.as_bytes()[..bytes])))
         },
     )?;
+    // Texts, counted in characters as seen (grapheme clusters): `left`,
+    // `right`, `length`, and `before` / `after` a separator. An empty
+    // result is NULL, like an empty text.
+    let text = |v: ValueRef| -> Option<String> {
+        match v {
+            ValueRef::Null => None,
+            ValueRef::Integer(n) => Some(n.to_string()),
+            ValueRef::Real(f) => Some(f.to_string()),
+            ValueRef::Text(t) | ValueRef::Blob(t) => Some(String::from_utf8_lossy(t).into_owned()),
+        }
+    };
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    for (name, left) in [("firerow_left", true), ("firerow_right", false)] {
+        conn.create_scalar_function(name, 2, flags, move |ctx| {
+            let (Some(t), Some(n)) = (text(ctx.get_raw(0)), ctx.get::<Option<f64>>(1)?) else { return Ok(None) };
+            Ok(nonempty(cut(&t, n as i64, left).to_string()))
+        })?;
+    }
+    conn.create_scalar_function("firerow_length", 1, flags, move |ctx| {
+        Ok(text(ctx.get_raw(0)).map(|t| t.graphemes(true).count() as i64))
+    })?;
+    for (name, before) in [("firerow_before", true), ("firerow_after", false)] {
+        conn.create_scalar_function(name, 2, flags, move |ctx| {
+            let (Some(t), Some(sep)) = (text(ctx.get_raw(0)), text(ctx.get_raw(1))) else { return Ok(None) };
+            Ok(nonempty(match t.split_once(sep.as_str()) {
+                Some((b, a)) => (if before { b } else { a }).to_string(),
+                None if before => t,
+                None => String::new(),
+            }))
+        })?;
+    }
     // The user of the current request, for `{me}` (see `set_user`).
     conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS firerow_session (user TEXT)")?;
     Ok(())
+}
+
+/// The first (`left`) or last `n` characters of `t`, as seen (grapheme
+/// clusters, so an accent or an emoji is never split); a negative `n` drops
+/// that many characters from the other end instead.
+pub fn cut(t: &str, n: i64, left: bool) -> &str {
+    let count = t.graphemes(true).count() as i64;
+    let keep = if n < 0 { (count + n).max(0) } else { n.min(count) };
+    // Byte offset of the grapheme `i`.
+    let at = |i: i64| t.grapheme_indices(true).nth(i as usize).map_or(t.len(), |(b, _)| b);
+    if left { &t[..at(keep)] } else { &t[at(count - keep)..] }
+}
+
+fn nonempty(s: String) -> Option<String> {
+    (!s.is_empty()).then_some(s)
 }
 
 /// URL-safe base64 without padding (RFC 4648, section 5).
@@ -224,7 +273,8 @@ pub fn fetch_page(
     sort: Option<(&str, bool)>,
     page: Option<Page>,
 ) -> Result<Vec<Row>> {
-    let n = cfg.tables[table].fields.len();
+    let fields = &cfg.tables[table].fields;
+    let n = fields.len();
     let (mut sql, mut args) = select_sql(cfg, table, filter, cond);
     let (sort_col, desc) = sort.unwrap_or(("id", false));
     // The owner link is stored in `parent_id`.
@@ -242,6 +292,20 @@ pub fn fetch_page(
                 parent_id: r.get(1)?,
                 values: (0..n).map(|i| r.get(i + 2)).collect::<Result<_, _>>()?,
                 label: r.get::<_, Option<String>>(n + 2)?.unwrap_or_default(),
+                texts: {
+                    let mut col = n + 3;
+                    let mut texts = Vec::with_capacity(n);
+                    for f in fields.values() {
+                        texts.push(match f.text_expr {
+                            Some(_) => {
+                                col += 1;
+                                r.get::<_, Option<String>>(col - 1)?.filter(|t| !t.trim().is_empty())
+                            }
+                            None => None,
+                        });
+                    }
+                    texts
+                },
             })
         })?
         .collect::<Result<_, _>>()?;
@@ -266,6 +330,11 @@ fn select_sql(cfg: &App, table: &str, filter: Filter, cond: Option<&Expr>) -> (S
         false => format!("\"{name}\""),
     }));
     cols.push(format!("{} AS \"__label\"", label_sql(cfg, table, 0)));
+    // The link texts of url fields, after the label.
+    cols.extend(t.fields.iter().filter_map(|(name, def)| {
+        let e = def.text_expr.as_ref()?;
+        Some(format!("{} AS \"__text_{name}\"", crate::expr::text_value_sql(cfg, e, table, 0)))
+    }));
 
     let a0 = alias(0);
     let mut sql = format!("SELECT {} FROM \"{}\" AS {a0}", cols.join(", "), cfg.sql(table));
@@ -918,6 +987,53 @@ apps:
         assert_eq!(v(1, 3), "ZDezrDhGUQ");
         assert_eq!(base64url(&blake3::hash(b"abc").as_bytes()[..8]), "ZDezrDhGUTM");
         assert_eq!(base64url(b""), "");
+    }
+
+    #[test]
+    fn texts_count_characters_as_seen() {
+        // Decomposed accents (e + U+0301), a flag, a family (joined emojis).
+        let (e, flag, family) = ("e\u{301}", "🇫🇷", "👨\u{200d}👩\u{200d}👧");
+        let t = format!("{e}t{e}{flag}{family}");
+        assert_eq!(cut(&t, 1, true), e);
+        assert_eq!(cut(&t, 2, false), format!("{flag}{family}"));
+        assert_eq!(cut(&t, -2, true), format!("{e}t{e}"));
+        assert_eq!(cut(&t, -4, false), family);
+        assert_eq!([cut(&t, 9, true), cut(&t, -9, true), cut(&t, 0, false)], [t.as_str(), "", ""]);
+
+        let yaml = r##"
+database: ":memory:"
+apps:
+  t:
+    tables:
+      doc:
+        fields:
+          code: string
+          size: number
+          first: { left: [code, 4] }
+          last: { right: ["{code}", 3] }
+          stem: { left: [code, -3] }
+          chars: { length: code }
+          digits: { length: size }
+          host: { before: [{ after: [code, "://"] }, "/"] }
+          none: { after: [code, "#"] }
+          n: { left: [code, "{size}"] }
+"##;
+        let mut cfg: crate::config::Config = serde_yaml::from_str(yaml).unwrap();
+        cfg.finish_load().map_err(|e| format!("{e:#}")).unwrap();
+        let a = &cfg.apps["t"];
+        let conn = Connection::open_in_memory().unwrap();
+        sync_schema(&conn, a).unwrap();
+        let code = format!("https://ex.org/{e}t{e}{family}");
+        insert(&conn, a, "doc", None, &form(&[("code", &code), ("size", "10")])).unwrap();
+        insert(&conn, a, "doc", None, &form(&[("code", "abc")])).unwrap();
+        let rows = fetch(&conn, a, "doc", Filter::All, None).unwrap();
+        let v = |r: usize| rows[r].values[2..].iter().map(show).collect::<Vec<_>>();
+        assert_eq!(
+            v(0),
+            ["http", &format!("t{e}{family}"), &format!("https://ex.org/{e}"), "19", "2", "ex.org", "", "https://ex"]
+        );
+        // Empty results are empty, like empty texts.
+        assert_eq!(v(1), ["abc", "abc", "", "3", "", "", "", ""]);
     }
 
     #[test]

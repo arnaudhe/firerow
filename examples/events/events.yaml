@@ -47,11 +47,14 @@ apps:
         fields:
           name: { type: string, required: true }
           city: string
-          website: url              # clickable link (http/https)
+          website:                  # clickable link (http/https), shown as its domain
+            type: url
+            text: { before: [{ after: ["{website}", "://"] }, "/"] }
           map:                      # computed: not stored, not in forms
             type: url
             label: Map
             value: "https://www.openstreetmap.org/search?query={name} {city}"
+            text: "Map of {city}"   # the link's text
           nb_events: { count: events, label: Events }        # rows linked to this site (link `events`)
           attendance: { sum: events.attendees, label: Attendance }
 

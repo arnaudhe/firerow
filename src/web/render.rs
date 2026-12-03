@@ -2,6 +2,7 @@
 //! the content of a record.
 
 use super::*;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// CSS color of an enum option: palette name or `#hex` (validated at load).
 pub(super) fn color_css(color: &str) -> String {
@@ -45,12 +46,18 @@ pub(super) fn value(cfg: &Ctx, table: &str, row: &Row, i: usize, rels: &RelLabel
             None => badge(&shown(t), "gray"),
         },
         (_, Value::Text(t)) if f.kind == FieldType::Url => {
-            // Shown without the scheme and trailing slash, shortened if long.
-            let short = t.split_once("://").map_or(t.as_str(), |(_, r)| r).trim_end_matches('/');
-            let short = if short.chars().count() > 48 {
-                format!("{}…", short.chars().take(47).collect::<String>())
-            } else {
-                short.to_string()
+            // The field's `text`, or the link without the scheme and trailing
+            // slash, shortened if long (in characters as seen).
+            let short = match row.texts.get(i).cloned().flatten() {
+                Some(text) => text,
+                None => {
+                    let short = t.split_once("://").map_or(t.as_str(), |(_, r)| r).trim_end_matches('/');
+                    if short.graphemes(true).count() > 48 {
+                        format!("{}…", db::cut(short, 47, true))
+                    } else {
+                        short.to_string()
+                    }
+                }
             };
             let short = shown(&short);
             // Only http(s) URLs are stored, so the link is safe to follow.

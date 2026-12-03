@@ -85,6 +85,13 @@ pub enum Op {
     /// BLAKE3 of a value as text: `[value, context, secret, bytes]`, the
     /// context and the secret `Null` for a plain hash.
     Hash,
+    /// Texts, counted in characters as seen (grapheme clusters).
+    Left,
+    Right,
+    Length,
+    /// The text before / after the first occurrence of a separator.
+    Before,
+    After,
     Eq,
     Lt,
     Le,
@@ -122,6 +129,11 @@ impl Op {
             Op::Month => "month",
             Op::Day => "day",
             Op::Hash => "hash",
+            Op::Left => "left",
+            Op::Right => "right",
+            Op::Length => "length",
+            Op::Before => "before",
+            Op::After => "after",
             Op::Eq => "a test",
             Op::Lt => "lt",
             Op::Le => "le",
@@ -144,7 +156,7 @@ impl Op {
 /// calculation), with the keys that go with them.
 const CALCS: &[&str] = &[
     "add", "sub", "mul", "div", "mod", "round", "year", "month", "day", "value", "when", "if", "cases", "count", "sum",
-    "mean", "min", "max", "hash",
+    "mean", "min", "max", "hash", "left", "right", "length", "before", "after",
 ];
 const COMPANIONS: &[&str] = &["then", "else", "where", "context", "secret", "bytes"];
 
@@ -445,6 +457,16 @@ pub fn parse_calc(m: &Mapping) -> Result<Expr> {
             "year" => call(Op::Year, operands(v, 1, 1)?),
             "month" => call(Op::Month, operands(v, 1, 1)?),
             "day" => call(Op::Day, operands(v, 1, 1)?),
+            "left" => call(Op::Left, operands(v, 2, 2)?),
+            "right" => call(Op::Right, operands(v, 2, 2)?),
+            "length" => call(Op::Length, operands(v, 1, 1)?),
+            // The separator is a text (`"{name}"` reads a name).
+            "before" | "after" => {
+                let Yaml::Sequence(s) = v else { bail!("write {k}: [<text>, <separator>], e.g. {k}: [file, \".\"]") };
+                let [text, sep] = &s[..] else { bail!("takes 2 operands, got {}", s.len()) };
+                let op = if k == "before" { Op::Before } else { Op::After };
+                call(op, vec![operand(text)?, value(sep, true).context("in the separator")?])
+            }
             "value" => parse_value(v),
             "when" => parse_cond(v),
             "hash" => {
@@ -1131,6 +1153,28 @@ impl<'a> Checker<'a> {
                 let (a, b) = args[1..].split_at_mut(1);
                 self.same(&mut a[0], &mut b[0], table).context("'then' and 'else' must have the same type")
             }
+            Op::Left | Op::Right => {
+                self.check(&mut args[0], table)?;
+                self.expect(&mut args[1], &Type::Number, table).context("the number of characters")?;
+                if let Expr::Number(n) = args[1]
+                    && n.fract() != 0.0
+                {
+                    bail!("the number of characters must be a whole number, e.g. {{ {}: [code, 3] }}", op.name());
+                }
+                Ok(Type::Text)
+            }
+            Op::Length => {
+                self.check(&mut args[0], table)?;
+                Ok(Type::Number)
+            }
+            Op::Before | Op::After => {
+                self.check(&mut args[0], table)?;
+                // A literal separator is any text, even one looking like a name.
+                if !matches!(args[1], Expr::Text(_)) {
+                    self.expect(&mut args[1], &Type::Text, table).context("the separator")?;
+                }
+                Ok(Type::Text)
+            }
             Op::Hash => {
                 self.check(&mut args[0], table)?;
                 if args[2] != Expr::Null {
@@ -1349,6 +1393,21 @@ pub fn sql(app: &App, e: &Expr, table: &str, depth: usize) -> String {
             Op::Year => format!("CAST(strftime('%Y', {}) AS INTEGER)", sub(&a[0])),
             Op::Month => format!("CAST(strftime('%m', {}) AS INTEGER)", sub(&a[0])),
             Op::Day => format!("CAST(strftime('%d', {}) AS INTEGER)", sub(&a[0])),
+            Op::Left | Op::Right | Op::Length | Op::Before | Op::After => {
+                let f = match op {
+                    Op::Left => "left",
+                    Op::Right => "right",
+                    Op::Length => "length",
+                    Op::Before => "before",
+                    _ => "after",
+                };
+                let mut args = vec![text_sql(app, &a[0], table, depth, false)];
+                args.extend(a.get(1).map(|x| match op {
+                    Op::Before | Op::After => text_sql(app, x, table, depth, false),
+                    _ => sub(x),
+                }));
+                format!("firerow_{f}({})", args.join(", "))
+            }
             Op::Hash => {
                 let text = |e: &Expr| match e {
                     Expr::Null => "NULL".into(),
@@ -1371,6 +1430,12 @@ fn text_sql(app: &App, e: &Expr, table: &str, depth: usize, url: bool) -> String
         e => format!("CAST({} AS TEXT)", sql(app, e, table, depth)),
     };
     if url { format!("firerow_urlencode({text})") } else { text }
+}
+
+/// SQL of a checked expression as the text shown for it (a link gives the
+/// linked row's label, a condition yes / no).
+pub fn text_value_sql(app: &App, e: &Expr, table: &str, depth: usize) -> String {
+    text_sql(app, e, table, depth, false)
 }
 
 fn format_sql(app: &App, parts: &[Part], table: &str, depth: usize, url: bool) -> String {
@@ -1937,6 +2002,12 @@ apps:
             ("          h: { hash: \"{key}\", context: { add: [1, 2] } }\n", "", "'context' is a fixed text"),
             ("          h: { hash: \"{key}\", where: { status: done } }\n", "", "'where' does not go with 'hash'"),
             ("          h: { hash: \"{nope}\" }\n", "", "nope"),
+            ("          h: { left: [key, 2.5] }\n", "", "must be a whole number"),
+            ("          h: { left: [key] }\n", "", "takes 2 operands"),
+            ("          h: { right: [key, title] }\n", "", "the number of characters"),
+            ("          h: { type: url, value: \"https://x.example/{key}\", text: \"{nope}\" }\n", "", "text"),
+            ("          h: { type: string, text: \"{key}\" }\n", "", "for a url field only"),
+            ("          h: { value: \"{key}\", text: Key }\n", "", "for a url field only"),
             ("", "{ assignee: ann }", "not an id of 'member'"),
             ("", "{ status: { lt: todo } }", "cannot order"),
             ("", "{ due: '{points}' }", "cannot combine a date (due) with a number (points)"),

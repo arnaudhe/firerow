@@ -199,6 +199,19 @@ weight: { type: number, display: "{value} kg" }               # 12 kg
 ref:    { type: string, display: "#{value}" }                 # #A-12
 ```
 
+**Link texts.** A `url` field shows its link without `https://`, shortened
+past 48 characters. `text` shows something else instead, computed for each
+row: a fixed text, other fields, or a calculation. The full address stays in
+the tooltip, in forms, the API, sorting and filters, and the list search
+finds it too. An empty text falls back to the link.
+
+```yaml
+website: { type: url, text: "{name}" }                                  # the row's name
+docs:    { type: url, text: Documentation }                             # a fixed text
+domain:  { type: url, text: { before: [{ after: ["{domain}", "://"] }, "/"] } }   # github.com
+photo:   { value: "https://photos.example.org/m/{token}", text: "Photo {number}" }
+```
+
 **Links** point each row to (at most) one row of `to` — any table, this one
 included. A link has a **name on each side**: its own (`assignee`, seen from
 an issue) and `reverse` (`assigned`, seen from a member, leading to several
@@ -262,6 +275,7 @@ label:  { value: "{first} {last}" }                              # a value
 | tests (right of a name) | a value, `[values]`, `null`, `not`, `lt` `le` `gt` `ge`, `contains` `starts` `ends` |
 | logic (in a condition) | several keys (and), `or`, `not` |
 | calculations | `add` `sub` `mul` `div` `mod` `round`, `year` `month` `day`, `value`, `hash` |
+| texts | `left` `right` `length`, `before` `after` |
 | decisions | `when`, `if` + `then` / `else`, `cases` + `else` |
 | linked rows | `count` `sum` `mean` `min` `max`, with `where` |
 
