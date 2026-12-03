@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::{
     Extension, Form, Router,
-    extract::{Path, Query, Request, State},
+    extract::{Path, Query, RawPathParams, Request, State},
     http::{HeaderValue, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
@@ -64,8 +64,8 @@ struct Viewer(Option<String>);
 type St = State<Arc<AppState>>;
 
 pub fn router(state: Arc<AppState>) -> Router {
-    Router::new()
-        .route("/", get(home))
+    // The pages of an app, behind its access rights.
+    let apps = Router::new()
         .route("/a/{app}", get(app_home))
         .route("/a/{app}/v/{view}", get(view_page))
         .route("/a/{app}/t/{table}", get(table_page))
@@ -76,6 +76,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/a/{app}/link/{table}", post(link))
         .route("/a/{app}/unlink/{table}/{id}", post(unlink))
         .route("/a/{app}/set/{table}/{id}", post(set))
+        .route_layer(middleware::from_fn_with_state(state.clone(), app_access));
+    Router::new()
+        .merge(apps)
+        .route("/", get(home))
         .route("/assets/{file}", get(asset))
         .route("/api", get(api_apps))
         .route("/api/{app}", get(api_schema))
@@ -138,30 +142,39 @@ async fn require_auth(State(st): St, mut req: Request, next: Next) -> Response {
         };
         return Redirect::to(&format!("/login{next}")).into_response();
     }
-    if let Some(app) = path.strip_prefix("/a/").and_then(|r| r.split('/').next())
-        && let Some(app) = st.cfg.apps.get(app)
-    {
-        // Read-only users may look, not change (every change is a POST under /a/<app>/).
-        if req.method() == axum::http::Method::POST
-            && st.cfg.can_access(app, user.as_deref())
-            && !st.cfg.can_write(app, user.as_deref())
-        {
-            return (StatusCode::FORBIDDEN, "Read-only access: changes are not allowed.").into_response();
-        }
-        if !st.cfg.can_access(app, user.as_deref()) {
-            let body = html! {
-                h1 { "Access denied" }
-                p { "You are not allowed to use " strong { (app.title()) } "." }
-            };
-            let mut res = layout(&st.cfg, &Viewer(user), None, None, "Access denied", body);
-            *res.status_mut() = StatusCode::FORBIDDEN;
-            return res;
-        }
-    }
     req.extensions_mut().insert(Viewer(user.clone()));
     let mut res = next.run(req).await;
     res.extensions_mut().insert(Viewer(user)); // for the request log
     res
+}
+
+/// Access rights to the app of a page (`/a/{app}/…`), checked after routing on
+/// the app name as the handlers read it (percent-decoded), never on the raw
+/// path.
+async fn app_access(State(st): St, params: RawPathParams, req: Request, next: Next) -> Response {
+    let Some((_, name)) = params.iter().find(|(k, _)| *k == "app") else {
+        return (StatusCode::FORBIDDEN, "Access denied.").into_response();
+    };
+    // An unknown app: the handler answers 404.
+    let Some(app) = st.cfg.apps.get(name) else { return next.run(req).await };
+    let user = req.extensions().get::<Viewer>().and_then(|v| v.0.clone());
+    if !st.cfg.can_access(app, user.as_deref()) {
+        let body = html! {
+            h1 { "Access denied" }
+            p { "You are not allowed to use " strong { (app.title()) } "." }
+        };
+        let mut res = layout(&st.cfg, &Viewer(user), None, None, "Access denied", body);
+        *res.status_mut() = StatusCode::FORBIDDEN;
+        return res;
+    }
+    // Read-only users may look, not change (every change is a POST under /a/<app>/).
+    if req.method() != axum::http::Method::GET
+        && req.method() != axum::http::Method::HEAD
+        && !st.cfg.can_write(app, user.as_deref())
+    {
+        return (StatusCode::FORBIDDEN, "Read-only access: changes are not allowed.").into_response();
+    }
+    next.run(req).await
 }
 
 /// `url` if it is a path of this site, safe to redirect to: a single leading

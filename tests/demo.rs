@@ -270,10 +270,18 @@ async fn access_rights() {
     let family = Demo::example("family");
     let family_user = family.login("user").await;
     assert_eq!(family.get("/a/family", Some(&family_user)).await.status, StatusCode::FORBIDDEN);
+    // The app name is checked as the router reads it: percent-encoded too.
+    for path in ["/a/%66amily", "/a/%66%61mily/t/person", "/a/f%61mily/v/people"] {
+        assert_eq!(family.get(path, Some(&family_user)).await.status, StatusCode::FORBIDDEN, "{path}");
+    }
     let events = demo.get("/a/events/v/events", Some(&user)).await;
     assert_eq!(events.status, StatusCode::OK);
     assert!(events.body.contains("Read only") && !events.body.contains("create-btn"), "no Create button");
     let write = demo.form("/a/events/create/site", Some(&user), &[("name", "X")]).await;
+    assert_eq!(write.status, StatusCode::FORBIDDEN);
+    let write = demo.form("/a/%65vents/create/site", Some(&user), &[("name", "X")]).await;
+    assert_eq!(write.status, StatusCode::FORBIDDEN);
+    let write = demo.form("/a/%65vents/delete/site/1", Some(&user), &[]).await;
     assert_eq!(write.status, StatusCode::FORBIDDEN);
     let admin = demo.login("admin").await;
     assert!(demo.get("/a/events/v/events", Some(&admin)).await.body.contains("create-btn"));
