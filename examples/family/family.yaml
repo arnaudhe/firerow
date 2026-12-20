@@ -34,6 +34,7 @@ apps:
         label: People
         links:                    # recursive: a person belongs to a person (a tree)
           parent: { to: person, owner: true, reverse: children, label: Parent, reverse_label: Children }
+        key: name                 # every person has a different name here
         display: "{name}"
         fields:
           name: { type: string, required: true }

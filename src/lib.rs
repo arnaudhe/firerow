@@ -6,6 +6,7 @@
 pub mod auth;
 pub mod check;
 pub mod config;
+pub mod data;
 pub mod db;
 pub mod expr;
 pub mod seed;
@@ -21,8 +22,18 @@ use anyhow::{Context, Result, bail};
 /// configuration with the application's router.
 pub fn open(path: &Path) -> Result<(Arc<web::AppState>, axum::Router)> {
     let cfg = config::Config::load(path)?;
+    let conn = open_database(&cfg)?;
+    let sessions = auth::Sessions::new(cfg.sessions.idle.0, cfg.sessions.max.0);
+    let state = Arc::new(web::AppState { cfg, conn: Mutex::new(conn), sessions });
+    Ok((state.clone(), web::router(state)))
+}
+
+/// Checks the database of `cfg` against it (refusing one that does not fit,
+/// unchanged), then opens it: creates what is missing, then seeds the empty
+/// apps.
+pub fn open_database(cfg: &config::Config) -> Result<rusqlite::Connection> {
     if let Some(conn) = check::open_existing(&cfg.database)? {
-        let report = check::database(&conn, &cfg)?;
+        let report = check::database(&conn, cfg)?;
         for f in &report.findings {
             let level = match f.level {
                 check::Level::Error => log::Level::Error,
@@ -45,11 +56,9 @@ pub fn open(path: &Path) -> Result<(Arc<web::AppState>, axum::Router)> {
         db::sync_schema(&conn, app).with_context(|| format!("app '{}'", app.name))?;
     }
     if let Some(seed) = &cfg.seed {
-        for (app, n) in seed::load(&conn, &cfg, Path::new(seed))? {
+        for (app, n) in seed::load(&conn, cfg, Path::new(seed))? {
             log::info!("seed: {} inserted into app '{app}'", check::plural(n as i64, "row"));
         }
     }
-    let sessions = auth::Sessions::new(cfg.sessions.idle.0, cfg.sessions.max.0);
-    let state = Arc::new(web::AppState { cfg, conn: Mutex::new(conn), sessions });
-    Ok((state.clone(), web::router(state)))
+    Ok(conn)
 }

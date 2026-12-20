@@ -162,7 +162,8 @@ app has an **Overview** page (key figures, views, tables and their links).
 ```yaml
 issue:
   label: Issues                       # defaults to the key, readable: due_date → "Due date"
-  display: "{title}"                  # row label (default: the first field)
+  key: [project, number]              # what identifies a row: unique (optional)
+  display: "{title}"                  # row label (default: the key's fields, or the first field)
   links:
     project:  { to: project, owner: true, reverse: issues }
     assignee: { to: member, reverse: assigned, reverse_label: Assigned issues }
@@ -173,6 +174,14 @@ issue:
 
 Labels default to the names, made readable: `due_date` is shown "Due date",
 and so are app titles, table labels and view titles.
+
+**Keys.** `key` names the fields (and links) that identify a row: `key: name`,
+or `key: [project, number]` for several, unique together. Two rows cannot
+share a key: forms and the API refuse a duplicate ("Name: another row of Sites
+already has this value"), and the key's fields become required. Imports find
+rows by their key, and data files refer to rows by it. A key is optional: a
+table of details (comments, order lines) often has none. Adding a key to a
+table whose rows already repeat it is refused at startup, with examples.
 
 | type | stored as | input / display |
 |---|---|---|
@@ -325,7 +334,8 @@ member:
 A link in a text shows the linked row's label (`{year}`, like
 `{year.display}`). Labels can chain (a recursive `"{name} < {parent.display}"`
 walks up the lineage, with a bounded depth). Without `display`, the label is the
-first field (or the linked row's label when that field is a link).
+key's fields (`"{project} · {number}"`), or else the first field (or the linked
+row's label when that field is a link).
 
 ### Variables
 
@@ -456,19 +466,53 @@ Without JavaScript, record links lead to full pages.
 ### Initial data
 
 The `seed` file is loaded at startup into every app whose tables are all empty,
-with the same validation as forms:
+with the same validation as forms. It is a data file, the format of `firerow
+import` and `firerow export`:
 
 ```yaml
 org:                                    # app
-  site:                                 # table, rows in order
-    - { _id: lyon, name: Halle, city: Lyon }
-  event:
-    - { site: lyon, title: Kickoff, year: y2026, starts_at: 2026-03-01 09:30 }
+  site:                                 # table (key: name), rows in order
+    - { name: Halle, city: Lyon }
+  event:                                # key: [site, title]
+    - { site: Halle, title: Kickoff, year: 2026, starts_at: 2026-03-01 09:30 }
+  ticket:
+    - { event: [Halle, Kickoff], price: 12 }   # a key of several parts: a list, in order
 ```
 
-`_id` names a row; links (the owner too) refer to rows by name, defined
-earlier, unique within the app. `scripts/seed/csv2seed.py` converts a CSV
-file to this format (name a column after a link to fill it):
+Links (the owner too) refer to rows by their key: a value, or a list for a
+key of several parts (links in it by their own key). A link to a table
+without a key uses a name given with `_id` in the file. A link may lead to a
+row further down: it is set at the end (unless it is part of the key).
+
+**Import and export.**
+
+```bash
+firerow export firerow.yaml -o backup.yaml              # every app (or --app org)
+firerow import firerow.yaml data.yaml                   # adds new rows, updates the others
+firerow import firerow.yaml data.yaml --existing skip   # adds new rows, leaves the others
+firerow import firerow.yaml data.yaml --dry-run         # tells what it would do
+```
+
+An import finds each row by its table's key: a row already there is updated
+(only the fields written in the file; the others are kept) or, with
+`--existing skip`, left as it is; the others are added. Importing the same
+file twice changes nothing, and no row is ever deleted. A table without a key
+cannot be matched: its rows are added by each import (with a warning). The
+import is one transaction: on an error (with the row it is on), nothing is
+written. It prints what it did:
+
+```
+org.site: 1 added, 2 updated, 12 unchanged
+org.event: 40 unchanged
+```
+
+An export writes the stored fields of every row (not the computed ones, nor
+the empty values), the key first, links as the key of the rows they lead to;
+importing it into an empty database gives the same rows. Accounts and
+tokens are in the config, not in the data.
+
+`scripts/seed/csv2seed.py` converts a CSV file to this format (name a column
+after a link to fill it):
 
 ```bash
 python3 scripts/seed/csv2seed.py sites.csv --app org --table site --id-column code > seed.yaml
@@ -650,6 +694,7 @@ firerow would not start: fix the errors above
 | new `required`, owner link added to existing rows | the empty rows stay empty | warning |
 | enum value removed, type changed between text types (`string` → `date`…) | the old values stay, and may not fit | warning, with examples |
 | link to rows that no longer exist | the rows link to nothing | warning |
+| `key` added or changed | its unique index is made again | **error** if rows share the new key |
 | field, link or table **renamed** | a new, empty column or table; the data stays under the old name | **error** |
 | type changed between text and number (`number` ↔ `string`…) | the column keeps its storage: sorting and comparisons go wrong (`'10' < '9'`) | **error** |
 | link moved to another table (`to:`) | its ids now designate unrelated rows | **error** |
@@ -660,7 +705,7 @@ change, or apply it to the database with the `sqlite3` command the hint
 gives (stop firerow first), or start from a new database.
 
 The seed is only loaded into apps whose tables are all empty: changing it
-has no effect on an existing database.
+has no effect on an existing database (`firerow import` it to apply it).
 
 ### Development
 
@@ -685,7 +730,7 @@ pre-releases). Bump `version` in `Cargo.toml` first.
 | `src/expr.rs` | expressions: parsing from YAML, type checking, translation to SQL (one table alias per nesting level); see [docs/expressions.md](docs/expressions.md) |
 | `src/db.rs` | schema sync, reads (with labels and computed fields from `expr.rs`), writes, cascading deletes |
 | `src/check.rs` | the database compared with the config, at startup and by `firerow check` |
-| `src/auth.rs`, `src/seed.rs` | password hashes and sessions; initial data |
+| `src/auth.rs`, `src/seed.rs`, `src/data.rs` | password hashes and sessions; initial data; data files (import, export) |
 | `src/web/mod.rs` | state, routes, access and origin checks, errors, layout |
 | `src/web/views.rs` | pages: home, overview, list / columns / split / tree views, record pages |
 | `src/web/render.rs` | values, table cards, item columns, record content |

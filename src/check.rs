@@ -390,6 +390,62 @@ fn check_table(conn: &Connection, app: &App, table: &str, report: &mut Report) -
             check_values(conn, &sql, e.name, f, &place(&name), report)?;
         }
     }
+    check_key(conn, app, table, &columns, report)
+}
+
+/// Rows sharing a key: the key's unique index cannot be made.
+fn check_key(
+    conn: &Connection,
+    app: &App,
+    table: &str,
+    columns: &HashMap<String, Column>,
+    report: &mut Report,
+) -> Result<()> {
+    let t = &app.tables[table];
+    let cols: Vec<String> = t.key.iter().map(|k| t.key_column(k)).collect();
+    if cols.is_empty() || cols.iter().any(|c| !columns.contains_key(c.trim_matches('"'))) {
+        return Ok(());
+    }
+    let exprs: Vec<String> = cols
+        .iter()
+        .map(|c| if c == "parent_id" && t.is_recursive(table) { "COALESCE(parent_id, 0)".into() } else { c.clone() })
+        .collect();
+    let list = exprs.join(", ");
+    let sql = app.sql(table);
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {list}, count(*) FROM \"{sql}\" GROUP BY {list} HAVING count(*) > 1 ORDER BY count(*) DESC"
+    ))?;
+    let n = exprs.len();
+    let dups: Vec<(String, i64)> = stmt
+        .query_map([], |r| {
+            let parts: Vec<String> = (0..n)
+                .map(|i| {
+                    r.get::<_, Value>(i).map(|v| match (v, t.key_target(&t.key[i])) {
+                        (Value::Integer(id), Some(_)) => format!("#{id}"),
+                        (v, _) => crate::db::show(&v),
+                    })
+                })
+                .collect::<Result<_, _>>()?;
+            Ok((parts.join(", "), r.get(n)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    if dups.is_empty() {
+        return Ok(());
+    }
+    let rows: i64 = dups.iter().map(|(_, c)| c).sum();
+    let examples: Vec<String> = dups.iter().take(3).map(|(k, c)| format!("'{k}' ({c} rows)")).collect();
+    report.add(
+        Level::Error,
+        format!("{}.{table}", app.name),
+        format!(
+            "{} share a key ({}): {}{}",
+            plural(rows, "row"),
+            t.key.join(", "),
+            examples.join(", "),
+            if dups.len() > 3 { ", …" } else { "" }
+        ),
+        Some("a key must be unique: change these rows, or choose another `key`".into()),
+    );
     Ok(())
 }
 
@@ -534,6 +590,15 @@ apps:
     #[test]
     fn nothing_to_say_when_the_config_did_not_change() {
         assert_eq!(check(&[]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn rows_sharing_a_key_are_errors() {
+        // Both events of site 1 are in year 1: a key on (site, year) cannot hold.
+        let f = check(&[("      event:\n", "      event:\n        key: [site, year]\n")]);
+        assert!(has(&f, Level::Error, "t.event", "2 rows share a key (site, year): '#1, #1' (2 rows)"), "{f:?}");
+        let f = check(&[("      event:\n", "      event:\n        key: [site, title]\n")]);
+        assert!(!f.iter().any(|x| x.contains("share a key")), "{f:?}");
     }
 
     #[test]

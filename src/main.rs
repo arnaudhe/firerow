@@ -14,9 +14,22 @@ async fn main() -> Result<()> {
             let ok = check(&path)?;
             std::process::exit(if ok { 0 } else { 1 });
         }
+        Some("export") => {
+            init_logging();
+            return export(std::env::args().skip(2).collect());
+        }
+        Some("import") => {
+            init_logging();
+            return import(std::env::args().skip(2).collect());
+        }
         Some("-h" | "--help") => {
             println!("usage: firerow [CONFIG.yaml]     serve the app (default: firerow.yaml)");
             println!("       firerow check [CONFIG.yaml]  check the config, its database and its seed");
+            println!("       firerow export [CONFIG.yaml] [--app APP]... [-o FILE]");
+            println!("                                 write the data (of every app, or of APP) as YAML");
+            println!("       firerow import [CONFIG.yaml] FILE [--existing update|skip] [--dry-run]");
+            println!("                                 add the rows of FILE; rows already there (same key)");
+            println!("                                 are updated (default) or skipped");
             println!("       firerow hash-password     hash a password for the 'users' section");
             println!("       firerow new-token         create an API token (and its digest for the config)");
             println!();
@@ -45,6 +58,72 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&addr).await.with_context(|| format!("cannot listen on {addr}"))?;
     log::info!("firerow {} on http://{addr} (database {})", env!("CARGO_PKG_VERSION"), cfg.database);
     axum::serve(listener, router).await?;
+    Ok(())
+}
+
+/// `firerow export [CONFIG] [--app APP]... [-o FILE]`.
+fn export(args: Vec<String>) -> Result<()> {
+    let mut config = None;
+    let mut apps = vec![];
+    let mut output = None;
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--app" => apps.push(it.next().context("--app needs an app name")?),
+            "-o" | "--output" => output = Some(it.next().context("-o needs a file name")?),
+            f if f.starts_with('-') => anyhow::bail!("unknown option {f} (see firerow --help)"),
+            _ if config.is_none() => config = Some(a),
+            _ => anyhow::bail!("unexpected argument '{a}' (see firerow --help)"),
+        }
+    }
+    let cfg = firerow::config::Config::load(&PathBuf::from(config.unwrap_or_else(|| "firerow.yaml".into())))?;
+    let conn = firerow::open_database(&cfg)?;
+    let yaml = firerow::data::export(&conn, &cfg, &apps)?;
+    match output {
+        Some(path) => std::fs::write(&path, yaml).with_context(|| format!("cannot write {path}"))?,
+        None => print!("{yaml}"),
+    }
+    Ok(())
+}
+
+/// `firerow import [CONFIG] FILE [--existing update|skip] [--dry-run]`: in one
+/// transaction, rolled back on an error or a dry run.
+fn import(args: Vec<String>) -> Result<()> {
+    use firerow::data::Existing;
+    let mut paths = vec![];
+    let mut existing = Existing::Update;
+    let mut dry_run = false;
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--existing" => {
+                existing = match it.next().as_deref() {
+                    Some("update") => Existing::Update,
+                    Some("skip") => Existing::Skip,
+                    _ => anyhow::bail!("--existing takes update or skip"),
+                }
+            }
+            "--dry-run" => dry_run = true,
+            f if f.starts_with('-') => anyhow::bail!("unknown option {f} (see firerow --help)"),
+            _ => paths.push(a),
+        }
+    }
+    let (config, file) = match paths.as_slice() {
+        [file] => ("firerow.yaml".to_string(), file.clone()),
+        [config, file] => (config.clone(), file.clone()),
+        _ => anyhow::bail!("usage: firerow import [CONFIG.yaml] FILE (see firerow --help)"),
+    };
+    let cfg = firerow::config::Config::load(&PathBuf::from(config))?;
+    let data = firerow::data::read(std::path::Path::new(&file))?;
+    let mut conn = firerow::open_database(&cfg)?;
+    let tx = conn.transaction()?;
+    let report = firerow::data::import(&tx, &cfg, &data, existing).with_context(|| format!("import of {file}"))?;
+    print!("{}", report.lines());
+    if dry_run {
+        println!("dry run: nothing was changed");
+    } else {
+        tx.commit()?;
+    }
     Ok(())
 }
 

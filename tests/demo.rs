@@ -340,6 +340,9 @@ async fn create_edit_delete() {
         .await;
     assert!(res.location().contains("error="), "{}", res.location());
     assert!(demo.row("events", "event", 12).await.is_none());
+    // A key already taken (sites are found by their name).
+    let res = demo.form("/a/events/create/site", Some(&admin), &[("name", "Hangar 14"), ("city", "X")]).await;
+    assert!(res.location().contains("another%20row%20of%20Sites%20already%20has%20this%20value"), "{}", res.location());
 
     let res = demo.form("/a/events/update/site/4", Some(&admin), &[("name", "Le Zénith"), ("city", "Nantes")]).await;
     assert!(!res.location().contains("error="));
@@ -470,6 +473,8 @@ async fn api_writes() {
         (json!({ "fields": { "site": 1, "title": "x", "per_day": 3 } }), "computed"),
         (json!({ "fields": { "nope": 1 } }), "unknown field"),
         (json!({ "nope": 1 }), "invalid JSON body"),
+        // The key of events is (site, year, title).
+        (json!({ "fields": { "site": 1, "title": "Bike Show", "year": 1 } }), "another row of Events already has"),
     ] {
         let res = demo.api("POST", "/api/events/event", Some(body), Some(BOT)).await;
         assert_eq!(res.status, StatusCode::BAD_REQUEST);

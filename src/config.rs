@@ -187,8 +187,13 @@ pub struct Table {
     /// Name of the rows of this table under their owner (e.g. "Children").
     #[serde(skip)]
     pub children_label: Option<String>,
+    /// The fields (and links) that identify a row, unique together: `key:
+    /// name` or `key: [project, number]`. Imports find rows by it, and
+    /// imported files refer to rows by it. Empty when not set.
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub key: Vec<String>,
     /// Label of a row: a text ("{first_name} {last_name}") or a calculation.
-    /// Defaults to the first field.
+    /// Defaults to the key's fields, or the first field.
     pub display: Option<serde_yaml::Value>,
     /// `display`, parsed and checked (filled at load).
     #[serde(skip)]
@@ -221,6 +226,20 @@ pub struct Link {
 impl Table {
     pub fn is_recursive(&self, name: &str) -> bool {
         self.parent.as_deref() == Some(name)
+    }
+
+    /// The SQL column of a key part: the owner link is stored in `parent_id`.
+    pub fn key_column(&self, part: &str) -> String {
+        if self.owner.as_deref() == Some(part) { "parent_id".into() } else { format!("\"{part}\"") }
+    }
+
+    /// The table a key part leads to, if it is a link (or the owner link).
+    pub fn key_target(&self, part: &str) -> Option<&str> {
+        if self.owner.as_deref() == Some(part) {
+            self.parent.as_deref()
+        } else {
+            self.fields.get(part).and_then(|f| f.table.as_deref())
+        }
     }
 
     /// A field, or the owner link: what views can show, sort and group on.
@@ -740,6 +759,24 @@ pub const RESERVED: &[(&str, &str)] = &[
 ];
 
 /// Why `name` cannot name a field or a link, if so.
+/// A name or a list of names: `key: name` or `key: [a, b]`.
+fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(
+        match OneOrMany::deserialize(d)
+            .map_err(|_| serde::de::Error::custom("write key: <field> or key: [<field>, …]"))?
+        {
+            OneOrMany::One(s) => vec![s],
+            OneOrMany::Many(v) => v,
+        },
+    )
+}
+
 fn reserved(name: &str) -> Option<String> {
     if let Some((_, why)) = RESERVED.iter().find(|(n, _)| *n == name) {
         return Some(why.to_string());
@@ -823,6 +860,7 @@ impl Config {
             }
             app.resolve_links().with_context(|| format!("app '{name}'"))?;
             app.check_structure().with_context(|| format!("app '{name}'"))?;
+            app.resolve_keys().with_context(|| format!("app '{name}'"))?;
             app.parse_exprs(&project_vars).with_context(|| format!("app '{name}'"))?;
             app.check_exprs().with_context(|| format!("app '{name}'"))?;
             app.validate().with_context(|| format!("app '{name}'"))?;
@@ -1041,7 +1079,20 @@ impl App {
             let mut label = match &t.display {
                 Some(serde_yaml::Value::Mapping(m)) => expr::parse_calc(m),
                 Some(d) => expr::parse_value(d),
-                // The first field (a link shows the linked row's label), or the owner.
+                // The key's fields, or the first field (a link shows the
+                // linked row's label), or the owner.
+                // (Not a link to the table itself: its label would hold its own.)
+                None if t.key.iter().any(|k| t.key_target(k) != Some(tname.as_str())) => {
+                    let mut parts = vec![];
+                    let shown = t.key.iter().filter(|k| t.key_target(k) != Some(tname.as_str()));
+                    for (i, k) in shown.enumerate() {
+                        if i > 0 {
+                            parts.push(Part::Text(" · ".into()));
+                        }
+                        parts.push(Part::Expr(Expr::Ref(k.clone())));
+                    }
+                    Ok(Expr::Format(parts))
+                }
                 None => Ok(Expr::Format(
                     t.fields
                         .keys()
@@ -1239,6 +1290,40 @@ impl App {
                 }
                 if f.kind == FieldType::Relation && f.table.is_none() {
                     bail!("{}: links go in `links:` ({field}: {{ to: <table> }})", ctx());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Keys: stored fields or links of the table, each once; they become
+    /// required (an empty value would escape the uniqueness).
+    fn resolve_keys(&mut self) -> Result<()> {
+        for (name, t) in self.tables.iter_mut() {
+            let ctx = || format!("table '{name}': key");
+            let mut seen = std::collections::HashSet::new();
+            for part in &t.key {
+                if !seen.insert(part) {
+                    bail!("{}: '{part}' is named twice", ctx());
+                }
+                if t.owner.as_deref() == Some(part) {
+                    continue;
+                }
+                match t.fields.get(part) {
+                    None => bail!("{}: unknown field or link '{part}'", ctx()),
+                    Some(f) if f.is_computed() => {
+                        bail!("{}: '{part}' is computed; a key is made of stored fields and links", ctx())
+                    }
+                    Some(f) if f.declared == Some(FieldType::Bool) => {
+                        bail!("{}: '{part}' is a yes / no field, it cannot tell rows apart", ctx())
+                    }
+                    Some(_) => {}
+                }
+            }
+            let key = t.key.clone();
+            for part in &key {
+                if let Some(f) = t.fields.get_mut(part) {
+                    f.required = true;
                 }
             }
         }
@@ -1456,6 +1541,28 @@ mod tests {
         let yaml = format!("database: x\napps:\n  a:\n    tables:\n{tables}\n    views:\n{views}\n");
         let mut cfg: Config = serde_yaml::from_str(&yaml).map_err(|e| e.to_string())?;
         cfg.finish_load().map(|_| cfg).map_err(|e| format!("{e:#}"))
+    }
+
+    #[test]
+    fn keys() {
+        let t = "      t:\n        links: { up: { to: t, owner: true }, other: { to: t, reverse: others } }\n        \
+                 fields: { name: string, done: bool, n: { count: others } }\n";
+        let with = |key: &str| t.replace("        links:", &format!("        key: {key}\n        links:"));
+        let cfg = load(&with("[up, name]"), "").unwrap();
+        let tt = &cfg.apps["a"].tables["t"];
+        assert_eq!(tt.key, ["up", "name"]);
+        assert!(tt.fields["name"].required, "a key part is required");
+        assert!(load(&with("other"), "").unwrap().apps["a"].tables["t"].fields["other"].required);
+        for (key, want) in [
+            ("nope", "unknown field or link 'nope'"),
+            ("n", "'n' is computed"),
+            ("done", "'done' is a yes / no field"),
+            ("[name, name]", "'name' is named twice"),
+            ("{ a: b }", "write key: <field> or key: [<field>, …]"),
+        ] {
+            let e = err(&with(key), "");
+            assert!(e.contains(want), "{key}: want '{want}' in {e}");
+        }
     }
 
     fn err(tables: &str, views: &str) -> String {
