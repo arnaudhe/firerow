@@ -39,4 +39,12 @@ sed -e 's/^          website:/          site_url:/' -e 's/"{website}"/"{site_url
 check "firerow check (renamed)" "$("$bin" check "$tmp/renamed.yaml" > "$tmp/renamed.txt"; echo $?)" 1
 check "firerow check (renamed) says why" "$(grep -c "'site_url' is new: renamed?" "$tmp/renamed.txt")" 1
 
+# Export, then import the same rows: found by their key, nothing changes.
+"$bin" export "$tmp/events.yaml" -o "$tmp/export.yaml" 2> /dev/null
+check "export" "$(grep -c '^    - ' "$tmp/export.yaml")" 30
+check "import (again)" "$("$bin" import "$tmp/events.yaml" "$tmp/export.yaml" 2> /dev/null | grep -vc unchanged)" 0
+sed 's/budget: 245000/budget: 250000/' "$tmp/export.yaml" > "$tmp/changed.yaml"
+check "import --dry-run" "$("$bin" import "$tmp/events.yaml" "$tmp/changed.yaml" --dry-run 2> /dev/null | grep -c '1 updated')" 1
+check "import (dry run changed nothing)" "$("$bin" export "$tmp/events.yaml" 2> /dev/null | grep -c 250000)" 0
+
 if [ $fail = 0 ]; then echo "smoke test passed"; else echo "smoke test FAILED:"; cat "$tmp/server.log"; exit 1; fi

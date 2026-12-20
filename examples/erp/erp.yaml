@@ -36,6 +36,7 @@ apps:
       # --- Items -------------------------------------------------------------
       component:
         label: Components
+        key: ref
         display: "{ref} · {name}"
         fields:
           ref: { type: string, required: true, label: Reference }
@@ -60,6 +61,7 @@ apps:
 
       part:
         label: Spare parts
+        key: ref
         display: "{ref} · {name}"
         fields:
           ref: { type: string, required: true, label: Reference }
@@ -83,6 +85,7 @@ apps:
 
       pcb:
         label: Boards (PCB)
+        key: ref
         display: "{ref} · {name}"
         fields:
           ref: { type: string, required: true, label: Reference }
@@ -96,6 +99,7 @@ apps:
 
       assembly:
         label: Assemblies
+        key: ref
         display: "{ref} · {name}"
         fields:
           ref: { type: string, required: true, label: Reference }
@@ -109,6 +113,7 @@ apps:
       # --- Bills of materials (link tables) -------------------------------------
       bom_pcb:
         label: Board BOM lines
+        key: [pcb, component]
         display: "{component} × {qty}"
         links:
           pcb:       { to: pcb, owner: true, reverse: bom, label: Board, reverse_label: BOM }
@@ -122,6 +127,7 @@ apps:
 
       bom_asm_pcb:
         label: Assembly boards
+        key: [assembly, pcb]
         display: "{pcb} × {qty}"
         links:
           assembly: { to: assembly, owner: true, reverse: boards, reverse_label: Boards }
@@ -134,6 +140,7 @@ apps:
 
       bom_asm_part:
         label: Assembly parts
+        key: [assembly, part]
         display: "{part} × {qty}"
         links:
           assembly: { to: assembly, owner: true, reverse: parts, reverse_label: Parts }

@@ -46,6 +46,7 @@ apps:
     tables:
       site:
         label: Sites
+        key: name                   # what identifies a row: unique, used by imports and data files
         display: "{name} ({city})"
         fields:
           name: { type: string, required: true }
@@ -63,7 +64,7 @@ apps:
 
       year:                       # standalone table, linked from events
         label: Years
-        display: "{year}"
+        key: year                   # the label is the key when there is no `display`
         fields:
           year: { type: number, required: true }
           budget: { type: number, display: "{value} €" }   # shown as "180000 €", still a number
@@ -75,6 +76,7 @@ apps:
         links:
           site: { to: site, owner: true, reverse: events, label: Venue }   # an event belongs to a site...
           year: { to: year, required: true, reverse: events, reverse_label: Events of the year }   # ...and has a year
+        key: [site, year, title]    # several parts: unique together (links by their own key)
         display: "{title}"
         fields:
           title: { type: string, required: true }
@@ -103,6 +105,7 @@ apps:
         label: Roles
         links:
           site: { to: site, owner: true, reverse: roles }
+        key: [site, name]
         display: "{name} · {site.name}"   # {link.field}: a field of a linked row ({site.display}: its label)
         fields:
           name: { type: string, required: true }
@@ -111,6 +114,7 @@ apps:
         label: Users
         links:
           role: { to: role, owner: true, reverse: members, label: Role, reverse_label: Members }
+        key: [first_name, last_name]
         display: "{first_name} {last_name}"
         fields:
           first_name: string

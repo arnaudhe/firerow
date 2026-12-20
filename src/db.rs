@@ -230,8 +230,78 @@ pub fn sync_schema(conn: &Connection, cfg: &App) -> Result<()> {
                 conn.execute(&format!("CREATE INDEX IF NOT EXISTS \"{name}_{field}\" ON \"{name}\"(\"{field}\")"), [])?;
             }
         }
+        sync_key_index(conn, cfg, key)?;
     }
     Ok(())
+}
+
+/// The unique index of a table's key, `<table>__key`: (re)made when the key
+/// changed, dropped when it is gone.
+fn sync_key_index(conn: &Connection, cfg: &App, table: &str) -> Result<()> {
+    let name = cfg.sql(table);
+    let index = format!("{name}__key");
+    let want = key_index_sql(cfg, table);
+    let have: Option<String> = conn
+        .query_row("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", [&index], |r| r.get(0))
+        .optional()?;
+    if have == want {
+        return Ok(());
+    }
+    if have.is_some() {
+        conn.execute(&format!("DROP INDEX \"{index}\""), [])?;
+    }
+    if let Some(sql) = want {
+        conn.execute(&sql, []).with_context(|| {
+            format!("table '{table}': two rows share the same key ({})", cfg.tables[table].key.join(", "))
+        })?;
+    }
+    Ok(())
+}
+
+/// The `CREATE UNIQUE INDEX` of a table's key, as SQLite stores it; `None`
+/// without a key. The owner link of a recursive table is empty for the top
+/// rows, which count as one owner (SQLite would let empty values repeat).
+pub fn key_index_sql(cfg: &App, table: &str) -> Option<String> {
+    let t = &cfg.tables[table];
+    if t.key.is_empty() {
+        return None;
+    }
+    let cols: Vec<String> = t
+        .key
+        .iter()
+        .map(|k| match t.key_column(k) {
+            c if c == "parent_id" && t.is_recursive(table) => "COALESCE(parent_id, 0)".into(),
+            c => c,
+        })
+        .collect();
+    let name = cfg.sql(table);
+    Some(format!("CREATE UNIQUE INDEX \"{name}__key\" ON \"{name}\"({})", cols.join(", ")))
+}
+
+/// A write refused by the database, for people: a duplicate key names it.
+fn write_error(cfg: &App, table: &str, e: rusqlite::Error) -> String {
+    let t = &cfg.tables[table];
+    let unique = matches!(&e, rusqlite::Error::SqliteFailure(f, _)
+        if f.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE);
+    if !unique || t.key.is_empty() {
+        return e.to_string();
+    }
+    let names: Vec<String> = t
+        .key
+        .iter()
+        .map(|k| match t.fields.get(k) {
+            Some(f) => f.label_or(k).to_string(),
+            None => cfg.parent_label(table).to_string(),
+        })
+        .collect();
+    let table = cfg.table_label(table);
+    match names.split_last() {
+        Some((last, [])) => format!("{last}: another row of {table} already has this value"),
+        Some((last, rest)) => {
+            format!("{} and {last}: another row of {table} already has these values", rest.join(", "))
+        }
+        None => String::new(),
+    }
 }
 
 pub fn fetch(
@@ -480,7 +550,7 @@ pub fn set_field(conn: &Connection, cfg: &App, table: &str, id: i64, field: &str
         &format!("UPDATE \"{}\" SET \"{field}\" = ? WHERE id = ?", cfg.sql(table)),
         rusqlite::params![value, id],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| write_error(cfg, table, e))?;
     Ok(())
 }
 
@@ -518,7 +588,7 @@ pub fn insert(
         &format!("INSERT INTO \"{}\" ({}) VALUES ({marks})", cfg.sql(table), cols.join(", ")),
         params_from_iter(args),
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| write_error(cfg, table, e))?;
     Ok(conn.last_insert_rowid())
 }
 
@@ -544,7 +614,7 @@ pub fn update(
         &format!("UPDATE \"{}\" SET {} WHERE id = ?", cfg.sql(table), sets.join(", ")),
         params_from_iter(args),
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| write_error(cfg, table, e))?;
     Ok(())
 }
 
@@ -616,7 +686,7 @@ pub fn set_link(conn: &Connection, cfg: &App, table: &str, id: i64, col: &str, t
         }
     }
     conn.execute(&format!("UPDATE \"{}\" SET \"{col}\" = ? WHERE id = ?", cfg.sql(table)), rusqlite::params![to, id])
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| write_error(cfg, table, e))?;
     Ok(())
 }
 

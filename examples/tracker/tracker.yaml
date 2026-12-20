@@ -27,7 +27,7 @@ apps:
     tables:
       member:
         label: Team
-        display: "{name}"
+        key: name                   # also the label, without `display`
         fields:
           name: { type: string, required: true }
           login: string
@@ -46,6 +46,7 @@ apps:
 
       project:
         label: Projects
+        key: key                    # the project's key (FIRE): its field named `key`
         display: "{name} ({key})"
         links:
           lead: { to: member, reverse: leads, label: Lead, reverse_label: Projects led }
@@ -59,6 +60,7 @@ apps:
 
       epic:
         label: Epics
+        key: [project, title]
         display: "{title}"
         links:
           project: { to: project, owner: true, reverse: epics }
@@ -72,6 +74,7 @@ apps:
 
       sprint:
         label: Sprints
+        key: [project, name]
         display: "{name}"
         links:
           project: { to: project, owner: true, reverse: sprints }
@@ -87,6 +90,7 @@ apps:
 
       issue:
         label: Issues
+        key: [project, number]      # FIRE-12
         display: "{project.key}-{number} {title}"
         links:
           parent:   { to: issue, owner: true, reverse: subtasks, label: Parent issue, reverse_label: Sub-tasks }
